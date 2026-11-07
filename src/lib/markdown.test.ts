@@ -64,6 +64,7 @@ describe("toMarkdown", () => {
         { id: "b", shape: "database", label: "DB", x: 0, y: 0 },
       ],
       edges: [{ id: "e", source: "a", target: "b", label: "", style: "sync" }],
+      groups: [],
     };
     record.sequences = [
       { id: "s1", title: "Write path", code: "sequenceDiagram\n  A ->> B: hi\n" },

@@ -16,6 +16,7 @@ const diagram: Diagram = {
     { id: "2", source: "b", target: "c", label: "", style: "sync" },
     { id: "3", source: "b", target: "d", label: "usage event", style: "async" },
   ],
+  groups: [],
 };
 
 describe("toMermaid", () => {
@@ -47,6 +48,7 @@ describe("toMermaid", () => {
         { id: "1", source: "a", target: "b", label: "writes", note: "p99 < 50ms", style: "sync" },
         { id: "2", source: "t", target: "a", label: "", note: "hot path", style: "async" },
       ],
+      groups: [],
     };
     expect(toMermaid(annotated)).toBe(
       [
@@ -57,6 +59,38 @@ describe("toMermaid", () => {
         '  n1 -->|"writes<br/>p99 #lt; 50ms"| n2',
         '  n3 -.->|"hot path"| n1',
         "  classDef note fill:none,stroke-dasharray:4 3",
+      ].join("\n"),
+    );
+  });
+
+  it("exports groups as nested subgraphs around the boxes inside them", () => {
+    const grouped: Diagram = {
+      nodes: [
+        { id: "web", shape: "client", label: "Web", x: -300, y: 0 },
+        { id: "api", shape: "service", label: "API", x: 24, y: 48 },
+        { id: "db", shape: "database", label: "Ledger", x: 324, y: 60 },
+      ],
+      edges: [
+        { id: "1", source: "web", target: "api", label: "", style: "sync" },
+        { id: "2", source: "api", target: "db", label: "", style: "sync" },
+      ],
+      groups: [
+        { id: "store", label: "Storage", x: 300, y: 24, width: 200, height: 120 },
+        { id: "pay", label: "Payments \"core\"", note: "PCI scope", x: 0, y: 0, width: 600, height: 300 },
+      ],
+    };
+    expect(toMermaid(grouped)).toBe(
+      [
+        "flowchart LR",
+        '  n1(("Web"))',
+        '  subgraph g2["Payments #quot;core#quot;<br/>PCI scope"]',
+        '    n2["API"]',
+        '    subgraph g1["Storage"]',
+        '      n3[("Ledger")]',
+        "    end",
+        "  end",
+        "  n1 --> n2",
+        "  n2 --> n3",
       ].join("\n"),
     );
   });
@@ -81,7 +115,20 @@ describe("normalizeDiagram", () => {
     });
     expect(result.nodes.map((n) => n.id)).toEqual(["a"]);
     expect(result.edges).toEqual([]);
-    expect(normalizeDiagram(undefined)).toEqual({ nodes: [], edges: [] });
+    expect(normalizeDiagram(undefined)).toEqual({ nodes: [], edges: [], groups: [] });
+  });
+
+  it("keeps valid groups and drops ones without a usable size", () => {
+    const result = normalizeDiagram({
+      nodes: [],
+      edges: [],
+      groups: [
+        { id: "g", label: "Payments", note: "", x: 0, y: 0, width: 200, height: 100 },
+        { id: "flat", label: "", x: 0, y: 0, width: 0, height: 100 },
+        { id: "nan", label: "", x: 0, y: 0, width: "wide", height: 100 },
+      ],
+    });
+    expect(result.groups).toEqual([{ id: "g", label: "Payments", x: 0, y: 0, width: 200, height: 100 }]);
   });
 
   it("keeps notes and text boxes, and drops empty or invalid notes", () => {

@@ -1,5 +1,5 @@
 import { isWritten, normalizeSequences, type SequenceDiagram } from "../diagram/sequence";
-import { emptyDiagram, normalizeDiagram, type Diagram } from "../diagram/types";
+import { emptyDiagram, isDrawn, normalizeDiagram, type Diagram } from "../diagram/types";
 
 // Per-browser persistence. localStorage can be missing or throw (private
 // windows, blocked storage), so every access degrades to "nothing saved".
@@ -92,7 +92,7 @@ export const loadPrefs = (): Prefs => ({ timed: false, sound: true, ...read<Pref
 export const savePrefs = (prefs: Prefs) => write("prefs", prefs);
 
 /** Anything drawn or written in the diagram panel. */
-export const hasAnyDiagram = (record: AnswerRecord) => record.diagram.nodes.length > 0 || record.sequences.some(isWritten);
+export const hasAnyDiagram = (record: AnswerRecord) => isDrawn(record.diagram) || record.sequences.some(isWritten);
 
 export type Status = "new" | "draft" | "done";
 

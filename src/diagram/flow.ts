@@ -1,9 +1,18 @@
 // Conversions between the saved diagram model and React Flow's node/edge objects.
 import { MarkerType, type Edge, type Node } from "@xyflow/react";
-import { withNote, type Diagram, type DiagramEdge, type DiagramNode, type EdgeStyle, type NodeShape } from "./types";
+import { withNote, type Diagram, type DiagramEdge, type DiagramGroup, type DiagramNode, type EdgeStyle, type NodeShape } from "./types";
 
 export type BoxData = { label: string; shape: NodeShape; note?: string };
 export type BoxNode = Node<BoxData, "box">;
+export type GroupData = { label: string; note?: string };
+// Not React Flow's built-in "group" type: ours is a free rectangle, not a parent.
+export type GroupNode = Node<GroupData, "groupBox">;
+export type FlowNode = BoxNode | GroupNode;
+
+export const isGroup = (node: FlowNode): node is GroupNode => node.type === "groupBox";
+
+/** Groups sit below arrows and boxes; nested groups sit above their parents. */
+export const groupZIndex = (depth: number) => -1000 + depth;
 // Label and note live in data and are drawn by LabeledEdge, so a note can sit under the label.
 export type FlowEdge = Edge<{ style: EdgeStyle; label: string; note?: string }, "labeled">;
 
@@ -15,6 +24,18 @@ export function toFlowNode(node: DiagramNode): BoxNode {
     type: "box",
     position: { x: node.x, y: node.y },
     data: { label: node.label, shape: node.shape, ...withNote(node.note) },
+  };
+}
+
+export function toFlowGroup(group: DiagramGroup): GroupNode {
+  return {
+    id: group.id,
+    type: "groupBox",
+    position: { x: group.x, y: group.y },
+    width: group.width,
+    height: group.height,
+    zIndex: groupZIndex(0),
+    data: { label: group.label, ...withNote(group.note) },
   };
 }
 
@@ -45,17 +66,25 @@ export function toDiagramEdge(edge: FlowEdge): DiagramEdge {
   };
 }
 
-export function fromFlow(nodes: BoxNode[], edges: FlowEdge[]): Diagram {
-  return {
-    nodes: nodes.map((n) => ({
-      id: n.id,
-      shape: n.data.shape,
-      label: n.data.label,
-      ...withNote(n.data.note),
-      // Whole pixels keep saved data small and stop sub-pixel drags from counting as edits.
-      x: Math.round(n.position.x),
-      y: Math.round(n.position.y),
-    })),
-    edges: edges.map(toDiagramEdge),
-  };
+export function fromFlow(nodes: FlowNode[], edges: FlowEdge[]): Diagram {
+  // Whole pixels keep saved data small and stop sub-pixel drags from counting as edits.
+  const round = Math.round;
+  const diagram: Diagram = { nodes: [], edges: edges.map(toDiagramEdge), groups: [] };
+  for (const n of nodes) {
+    const { x, y } = n.position;
+    if (isGroup(n)) {
+      diagram.groups.push({
+        id: n.id,
+        label: n.data.label,
+        ...withNote(n.data.note),
+        x: round(x),
+        y: round(y),
+        width: round(n.width ?? n.measured?.width ?? 0),
+        height: round(n.height ?? n.measured?.height ?? 0),
+      });
+    } else {
+      diagram.nodes.push({ id: n.id, shape: n.data.shape, label: n.data.label, ...withNote(n.data.note), x: round(x), y: round(y) });
+    }
+  }
+  return diagram;
 }

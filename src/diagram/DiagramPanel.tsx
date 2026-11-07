@@ -5,7 +5,7 @@ import { useRecordSlice, type RecordStore } from "../practice/RecordStore";
 import { fencedBlocks, mermaidBlocks } from "./mermaid";
 import { isWritten } from "./sequence";
 import { SequenceView } from "./SequenceView";
-import type { Diagram } from "./types";
+import { isDrawn, type Diagram } from "./types";
 import "./panel.css";
 
 const DiagramCanvas = lazy(() => import("./DiagramCanvas"));
@@ -24,7 +24,7 @@ export function DiagramPanel({ store, docked, onClose }: DiagramPanelProps) {
   // Open on the sequences when they are all this question has.
   const [view, setView] = useState<View>(() => {
     const { diagram, sequences } = store.get();
-    return !diagram.nodes.length && sequences.some(isWritten) ? "sequence" : "canvas";
+    return !isDrawn(diagram) && sequences.some(isWritten) ? "sequence" : "canvas";
   });
   const [expanded, setExpanded] = useState(false);
   const [sequenceId, setSequenceId] = useState<string | null>(null);

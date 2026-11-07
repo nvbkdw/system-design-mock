@@ -27,12 +27,33 @@ export interface DiagramEdge {
   style: EdgeStyle;
 }
 
+/**
+ * A labeled rectangle drawn behind boxes to outline a service or subsystem.
+ * Membership is geometric (see groups.ts), so groups can overlap and nest freely.
+ */
+export interface DiagramGroup {
+  id: string;
+  label: string;
+  /** Secondary annotation shown under the label, e.g. "owned by payments". */
+  note?: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
 export interface Diagram {
   nodes: DiagramNode[];
   edges: DiagramEdge[];
+  groups: DiagramGroup[];
 }
 
-export const emptyDiagram = (): Diagram => ({ nodes: [], edges: [] });
+export const emptyDiagram = (): Diagram => ({ nodes: [], edges: [], groups: [] });
+
+/** Anything drawn on the canvas (arrows need boxes, so they don't count on their own). */
+export const isDrawn = (diagram: Diagram) => diagram.nodes.length > 0 || diagram.groups.length > 0;
+
+export const GROUP_LABEL = "Group";
 
 export const SHAPES: Record<NodeShape, { label: string; hint: string; mermaid: [open: string, close: string] }> = {
   service: { label: "Service", hint: "API, worker, gateway", mermaid: ["[", "]"] },
@@ -68,8 +89,13 @@ export function normalizeDiagram(value: unknown): Diagram {
   const edges = (Array.isArray(raw.edges) ? raw.edges : []).filter(
     (e): e is DiagramEdge => !!e && typeof e.id === "string" && ids.has(e.source) && ids.has(e.target),
   );
+  const groups = (Array.isArray(raw.groups) ? raw.groups : []).filter(
+    (g): g is DiagramGroup =>
+      !!g && typeof g.id === "string" && [g.x, g.y, g.width, g.height].every(Number.isFinite) && g.width > 0 && g.height > 0,
+  );
   return {
     nodes: nodes.map(({ note, ...n }) => ({ ...n, label: String(n.label ?? ""), ...withNote(note) })),
     edges: edges.map(({ note, ...e }) => ({ ...e, label: String(e.label ?? ""), ...withNote(note), style: e.style === "async" ? "async" : "sync" })),
+    groups: groups.map(({ note, ...g }) => ({ ...g, label: String(g.label ?? ""), ...withNote(note) })),
   };
 }

@@ -12,16 +12,44 @@ import {
   useNodesState,
   useReactFlow,
   type Connection,
+  type OnNodeDrag,
+  type XYPosition,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { BoxNode } from "./BoxNode";
-import { fromFlow, newId, toDiagramEdge, toFlowEdge, toFlowNode, type BoxData, type BoxNode as BoxNodeType, type FlowEdge } from "./flow";
+import {
+  fromFlow,
+  groupZIndex,
+  isGroup,
+  newId,
+  toDiagramEdge,
+  toFlowEdge,
+  toFlowGroup,
+  toFlowNode,
+  type BoxData,
+  type FlowEdge,
+  type FlowNode,
+  type GroupData,
+} from "./flow";
+import { contentsOf, groupTree } from "./groups";
+import { GROUP_MIN, GroupNode } from "./GroupNode";
 import { LabeledEdge } from "./LabeledEdge";
-import { EDGE_STYLES, hasNote, SHAPE_ORDER, SHAPES, type Diagram, type DiagramEdge, type EdgeStyle, type NodeShape } from "./types";
+import { EDGE_STYLES, GROUP_LABEL, hasNote, isDrawn, SHAPE_ORDER, SHAPES, type Diagram, type DiagramEdge, type EdgeStyle, type NodeShape } from "./types";
 import "./diagram.css";
 
-const nodeTypes = { box: BoxNode };
+const nodeTypes = { box: BoxNode, groupBox: GroupNode };
+const GRID = 12;
+/** Space a new group leaves around the boxes it wraps; the top also fits its label. */
+const GROUP_PAD = { side: 24, top: 48 };
+const snap = (v: number, round: (v: number) => number) => round(v / GRID) * GRID;
+
+/** Boxes (and nested groups) being carried along while their group is dragged. */
+interface CarriedDrag {
+  anchorId: string;
+  anchorStart: XYPosition;
+  starts: Map<string, XYPosition>;
+}
 const edgeTypes = { labeled: LabeledEdge };
 
 interface DiagramCanvasProps {
@@ -38,22 +66,61 @@ export default function DiagramCanvas(props: DiagramCanvasProps) {
 }
 
 function Canvas({ initial, onChange }: DiagramCanvasProps) {
-  const [nodes, setNodes, onNodesChange] = useNodesState<BoxNodeType>(initial.nodes.map(toFlowNode));
+  // Groups first, so they also come first in the DOM, beneath the boxes.
+  const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>([...initial.groups.map(toFlowGroup), ...initial.nodes.map(toFlowNode)]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<FlowEdge>(initial.edges.map(toFlowEdge));
-  const { screenToFlowPosition, deleteElements } = useReactFlow<BoxNodeType, FlowEdge>();
+  const { screenToFlowPosition, deleteElements, getNodesBounds } = useReactFlow<FlowNode, FlowEdge>();
   const wrapper = useRef<HTMLDivElement>(null);
   const labelInput = useRef<HTMLInputElement & HTMLTextAreaElement>(null);
   const addedCount = useRef(0);
   const lastSaved = useRef(JSON.stringify(initial));
+  const carried = useRef<CarriedDrag | null>(null);
+
+  const diagram = useMemo(() => fromFlow(nodes, edges), [nodes, edges]);
+  const tree = useMemo(() => groupTree(diagram), [diagram]);
 
   // Report real edits only; selection and measuring changes don't alter the diagram.
   useEffect(() => {
-    const diagram = fromFlow(nodes, edges);
     const json = JSON.stringify(diagram);
     if (json === lastSaved.current) return;
     lastSaved.current = json;
     onChange(diagram);
-  }, [nodes, edges, onChange]);
+  }, [diagram, onChange]);
+
+  // Nesting depth is derived from geometry, so stacking and shading are applied at render time.
+  const layered = useMemo(
+    () =>
+      nodes.map((n) => {
+        if (!isGroup(n)) return n;
+        const depth = tree.depth.get(n.id) ?? 0;
+        const zIndex = groupZIndex(depth);
+        const className = depth % 2 ? "is-nested" : undefined;
+        return n.zIndex === zIndex && n.className === className ? n : { ...n, zIndex, className };
+      }),
+    [nodes, tree],
+  );
+
+  // Dragging a group carries everything inside it; membership is fixed when the drag starts.
+  const onNodeDragStart: OnNodeDrag<FlowNode> = (_, node, dragged) => {
+    const groupIds = new Set(dragged.filter(isGroup).map((n) => n.id));
+    const draggedIds = new Set(dragged.map((n) => n.id));
+    const inside = contentsOf(tree, groupIds);
+    const starts = new Map(nodes.filter((n) => inside.has(n.id) && !draggedIds.has(n.id)).map((n) => [n.id, n.position]));
+    carried.current = starts.size ? { anchorId: node.id, anchorStart: node.position, starts } : null;
+  };
+
+  const onNodeDrag: OnNodeDrag<FlowNode> = (_, node) => {
+    const drag = carried.current;
+    if (!drag || node.id !== drag.anchorId) return;
+    const dx = node.position.x - drag.anchorStart.x;
+    const dy = node.position.y - drag.anchorStart.y;
+    setNodes((ns) =>
+      ns.map((n) => {
+        const start = drag.starts.get(n.id);
+        return start ? { ...n, position: { x: start.x + dx, y: start.y + dy } } : n;
+      }),
+    );
+  };
 
   const focusLabel = () => requestAnimationFrame(() => labelInput.current?.select());
 
@@ -74,8 +141,35 @@ function Canvas({ initial, onChange }: DiagramCanvasProps) {
     const dx = ((slot % 3) - 1) * 180;
     const dy = (Math.floor(slot / 3) - 1) * 110;
     const position = screenToFlowPosition({ x: rect.left + rect.width / 2 - 60 + dx, y: rect.top + rect.height / 2 - 24 + dy });
-    const node: BoxNodeType = { ...toFlowNode({ id: newId("n"), shape, label: SHAPES[shape].label, ...position }), selected: true };
+    const node: FlowNode = { ...toFlowNode({ id: newId("n"), shape, label: SHAPES[shape].label, ...position }), selected: true };
     setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), node]);
+    setEdges((es) => es.map((e) => ({ ...e, selected: false })));
+    focusLabel();
+  }
+
+  /** Outlines the selected boxes, or drops an empty group in the middle of the view. */
+  function addGroup() {
+    const picked = nodes.filter((n) => n.selected);
+    let bounds;
+    if (picked.length) {
+      const b = getNodesBounds(picked);
+      const x = snap(b.x - GROUP_PAD.side, Math.floor);
+      const y = snap(b.y - GROUP_PAD.top, Math.floor);
+      bounds = {
+        x,
+        y,
+        width: snap(b.x + b.width + GROUP_PAD.side, Math.ceil) - x,
+        height: snap(b.y + b.height + GROUP_PAD.side, Math.ceil) - y,
+      };
+    } else {
+      const rect = wrapper.current?.getBoundingClientRect();
+      if (!rect) return;
+      const size = { width: 2 * GROUP_MIN.width, height: 2 * GROUP_MIN.height };
+      const center = screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 });
+      bounds = { x: snap(center.x - size.width / 2, Math.round), y: snap(center.y - size.height / 2, Math.round), ...size };
+    }
+    const group: FlowNode = { ...toFlowGroup({ id: newId("g"), label: GROUP_LABEL, ...bounds }), selected: true };
+    setNodes((ns) => [group, ...ns.map((n) => ({ ...n, selected: false }))]);
     setEdges((es) => es.map((e) => ({ ...e, selected: false })));
     focusLabel();
   }
@@ -97,14 +191,14 @@ function Canvas({ initial, onChange }: DiagramCanvasProps) {
     [setEdges],
   );
 
-  function updateNode(id: string, patch: Partial<BoxData>) {
+  function updateNode(id: string, patch: Partial<BoxData> | Partial<GroupData>) {
     setNodes((ns) =>
       ns.map((n) => {
         if (n.id !== id) return n;
-        const data = { ...n.data, ...patch };
+        const data: Partial<BoxData> = { ...n.data, ...patch };
         // Text boxes have no note; drop one left over from a shape change.
-        if (!data.note || !hasNote(data.shape)) delete data.note;
-        return { ...n, data };
+        if (!data.note || (data.shape && !hasNote(data.shape))) delete data.note;
+        return { ...n, data } as FlowNode;
       }),
     );
   }
@@ -119,22 +213,27 @@ function Canvas({ initial, onChange }: DiagramCanvasProps) {
   return (
     <div className="diagram-flow" ref={wrapper}>
       <ReactFlow
-        nodes={nodes}
+        nodes={layered}
         edges={edges}
         nodeTypes={nodeTypes}
         edgeTypes={edgeTypes}
         onNodesChange={onNodesChange}
         onEdgesChange={onEdgesChange}
         onConnect={onConnect}
+        onNodeDragStart={onNodeDragStart}
+        onNodeDrag={onNodeDrag}
+        onNodeDragStop={() => (carried.current = null)}
         onNodeDoubleClick={(_, node) => select(node.id, "node")}
         onEdgeDoubleClick={(_, edge) => select(edge.id, "edge")}
         connectionMode={ConnectionMode.Loose}
+        // Selecting a group must not lift its solid fill over the boxes inside it.
+        elevateNodesOnSelect={false}
         deleteKeyCode={["Backspace", "Delete"]}
         zoomOnDoubleClick={false}
         snapToGrid
-        snapGrid={[12, 12]}
+        snapGrid={[GRID, GRID]}
         minZoom={0.3}
-        fitView={initial.nodes.length > 0}
+        fitView={isDrawn(initial)}
         fitViewOptions={{ maxZoom: 1, padding: 0.2 }}
       >
         <Background variant={BackgroundVariant.Dots} gap={18} size={1} />
@@ -147,10 +246,46 @@ function Canvas({ initial, onChange }: DiagramCanvasProps) {
               {SHAPES[shape].label}
             </button>
           ))}
+          <span className="palette-sep" aria-hidden="true" />
+          <button
+            type="button"
+            className="palette-btn"
+            title="Add Group: outline a service or subsystem. Wraps the selected boxes if any are selected."
+            onClick={addGroup}
+          >
+            <span className="palette-icon icon-group" aria-hidden="true" />
+            {GROUP_LABEL}
+          </button>
         </Panel>
 
         <Panel position="bottom-center" className="diagram-inspector">
-          {selectedNode ? (
+          {selectedNode && isGroup(selectedNode) ? (
+            <>
+              <input
+                ref={labelInput}
+                className="input"
+                aria-label="Group label"
+                placeholder="Label, e.g. Payments service"
+                value={selectedNode.data.label}
+                onChange={(e) => updateNode(selectedNode.id, { label: e.target.value })}
+              />
+              <input
+                className="input input-note"
+                aria-label="Group note"
+                placeholder="Note, e.g. owned by billing team"
+                value={selectedNode.data.note ?? ""}
+                onChange={(e) => updateNode(selectedNode.id, { note: e.target.value })}
+              />
+              <button
+                type="button"
+                className="btn btn-ghost"
+                title="Removes the outline only; the boxes inside stay"
+                onClick={() => deleteElements({ nodes: [{ id: selectedNode.id }] })}
+              >
+                Ungroup
+              </button>
+            </>
+          ) : selectedNode ? (
             <>
               {hasNote(selectedNode.data.shape) ? (
                 <>
@@ -244,9 +379,9 @@ function Canvas({ initial, onChange }: DiagramCanvasProps) {
             </>
           ) : (
             <p className="diagram-hint">
-              {nodes.length === 0
+              {!isDrawn(diagram)
                 ? "Add a box from the toolbar to start."
-                : "Drag from a dot to connect · double-click to edit the label and note · Delete removes the selection"}
+                : "Drag from a dot to connect · double-click to edit · Shift-drag to select boxes, then Group to outline a service"}
             </p>
           )}
         </Panel>
