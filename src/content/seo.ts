@@ -3,25 +3,29 @@
 // build plugin and unit tests.
 import { GUIDE_STEPS, plainText } from "./guide";
 import { PHASES, TOTAL_MINUTES } from "./phases";
-import { TUTORIALS_PATH, chapterPath, questionPath } from "./routes";
+import { CASE_STUDIES_PATH, TUTORIALS_PATH, caseStudyPath, chapterPath, questionPath } from "./routes";
 import {
+  CASE_STUDIES_DESCRIPTION,
+  CASE_STUDIES_NAME,
+  CASE_STUDIES_TITLE,
   HOME_TITLE,
   SITE_DESCRIPTION,
   SITE_NAME,
   TUTORIALS_DESCRIPTION,
   TUTORIALS_NAME,
   TUTORIALS_TITLE,
+  caseStudyPageTitle,
   chapterPageTitle,
   questionPageTitle,
 } from "./site";
-import { CUSTOM_QUESTION_ID, type Chapter, type Question, type RenderedChapter } from "./types";
+import { CUSTOM_QUESTION_ID, type CaseStudyEntry, type Chapter, type Question, type RenderedCaseStudy, type RenderedChapter } from "./types";
 
 type JsonLd = Record<string, unknown>;
 
 export interface PageMeta {
   title: string;
   description: string;
-  /** Path relative to the site root: "" for home, "q/<id>/" for a question, "tutorials/…" for the tutorial. */
+  /** Path relative to the site root: "" for home, "q/<id>/" for a question, "tutorials/…", "case-study/…". */
   path: string;
   ogType: "website" | "article";
   noindex?: boolean;
@@ -48,6 +52,17 @@ export function truncate(text: string, max = 160): string {
 }
 
 const absolute = (path: string, siteUrl?: string) => (siteUrl ? new URL(path, siteUrl).href : undefined);
+
+/** The `<base>` that leads from a page back to the site root: "./" for home, "../../" for "q/<id>/". */
+export const pageBase = (path: string) => "../".repeat(path.split("/").filter(Boolean).length) || "./";
+
+/** Home, then each [name, path] step down to the page. */
+const breadcrumbs = (siteUrl: string | undefined, ...trail: [name: string, path: string][]) => ({
+  "@type": "BreadcrumbList",
+  itemListElement: [[SITE_NAME, ""], ...trail].map(([name, path], i) => ({ "@type": "ListItem", position: i + 1, name, item: absolute(path, siteUrl) })),
+});
+
+const publisher = (siteUrl?: string) => ({ "@type": "Organization", name: SITE_NAME, url: absolute("", siteUrl) });
 
 const capitalize = (text: string) => text[0].toUpperCase() + text.slice(1);
 
@@ -164,14 +179,6 @@ export function questionMeta(q: Question, siteUrl?: string, statementHtml = para
       timeRequired: `PT${phase.minutes}M`,
     })),
   };
-  const breadcrumbs = {
-    "@type": "BreadcrumbList",
-    itemListElement: [
-      { "@type": "ListItem", position: 1, name: SITE_NAME, item: home },
-      { "@type": "ListItem", position: 2, name: q.title, item: url },
-    ],
-  };
-
   const body =
     `<main class="wrap prerender"><p class="eyebrow">System design interview question · ${escapeHtml(q.difficulty)} · ` +
     `${q.tags.map(escapeHtml).join(" · ")}</p><h1>${escapeHtml(q.title)}</h1>${statementHtml}` +
@@ -184,21 +191,12 @@ export function questionMeta(q: Question, siteUrl?: string, statementHtml = para
     description,
     path: questionPath(q.id),
     ogType: "article",
-    jsonLd: { "@context": "https://schema.org", "@graph": [resource, breadcrumbs] },
+    jsonLd: { "@context": "https://schema.org", "@graph": [resource, breadcrumbs(siteUrl, [q.title, questionPath(q.id)])] },
     body,
   };
 }
 
 // ---- tutorials -------------------------------------------------------------
-
-const tutorialsBreadcrumbs = (siteUrl: string | undefined, chapter?: Chapter) => ({
-  "@type": "BreadcrumbList",
-  itemListElement: [
-    { "@type": "ListItem", position: 1, name: SITE_NAME, item: absolute("", siteUrl) },
-    { "@type": "ListItem", position: 2, name: TUTORIALS_NAME, item: absolute(TUTORIALS_PATH, siteUrl) },
-    ...(chapter ? [{ "@type": "ListItem", position: 3, name: chapter.title, item: absolute(chapterPath(chapter.id), siteUrl) }] : []),
-  ],
-});
 
 const chapterList = (chapters: readonly Chapter[]) =>
   "<ol>" +
@@ -216,7 +214,7 @@ export function tutorialsMeta(chapters: readonly Chapter[], siteUrl?: string): P
     url,
     inLanguage: "en",
     isAccessibleForFree: true,
-    provider: { "@type": "Organization", name: SITE_NAME, url: absolute("", siteUrl) },
+    provider: publisher(siteUrl),
     hasPart: chapters.map((c) => ({ "@type": "LearningResource", position: c.number, name: c.title, description: c.summary, url: absolute(chapterPath(c.id), siteUrl) })),
   };
   return {
@@ -224,7 +222,7 @@ export function tutorialsMeta(chapters: readonly Chapter[], siteUrl?: string): P
     description: TUTORIALS_DESCRIPTION,
     path: TUTORIALS_PATH,
     ogType: "website",
-    jsonLd: { "@context": "https://schema.org", "@graph": [course, tutorialsBreadcrumbs(siteUrl)] },
+    jsonLd: { "@context": "https://schema.org", "@graph": [course, breadcrumbs(siteUrl, [TUTORIALS_NAME, TUTORIALS_PATH])] },
     body: `<main class="wrap prerender"><h1>${escapeHtml(TUTORIALS_NAME)}</h1><p>${escapeHtml(TUTORIALS_DESCRIPTION)}</p>${chapterList(chapters)}</main>`,
   };
 }
@@ -251,10 +249,84 @@ export function chapterMeta(chapter: RenderedChapter, siteUrl?: string): PageMet
     description: truncate(chapter.summary),
     path: chapterPath(chapter.id),
     ogType: "article",
-    jsonLd: { "@context": "https://schema.org", "@graph": [article, tutorialsBreadcrumbs(siteUrl, chapter)] },
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@graph": [article, breadcrumbs(siteUrl, [TUTORIALS_NAME, TUTORIALS_PATH], [chapter.title, chapterPath(chapter.id)])],
+    },
     body:
       `<main class="wrap prerender"><p class="eyebrow">${escapeHtml(TUTORIALS_NAME)} · Chapter ${chapter.number}</p>` +
       `<h1>${escapeHtml(chapter.title)}</h1>${chapter.html}<p><a href="${TUTORIALS_PATH}">All chapters</a></p></main>`,
+  };
+}
+
+// ---- case studies -----------------------------------------------------------
+
+const blogId = (siteUrl?: string) => `${absolute(CASE_STUDIES_PATH, siteUrl) ?? ""}#blog`;
+
+const blogPosting = (c: CaseStudyEntry, siteUrl?: string) => ({
+  "@type": "BlogPosting",
+  headline: c.title,
+  description: c.summary,
+  datePublished: c.date,
+  url: absolute(caseStudyPath(c.slug), siteUrl),
+  ...(c.author && { author: { "@type": "Person", name: c.author } }),
+});
+
+/** The case study list, newest first. Kept out of search results until it has a case study. */
+export function caseStudiesMeta(caseStudies: readonly CaseStudyEntry[], siteUrl?: string): PageMeta {
+  const blog = {
+    "@type": "Blog",
+    "@id": blogId(siteUrl),
+    name: CASE_STUDIES_NAME,
+    description: CASE_STUDIES_DESCRIPTION,
+    url: absolute(CASE_STUDIES_PATH, siteUrl),
+    inLanguage: "en",
+    publisher: publisher(siteUrl),
+    blogPost: caseStudies.map((c) => blogPosting(c, siteUrl)),
+  };
+  const list = caseStudies.map((c) => `<li><a href="${caseStudyPath(c.slug)}">${escapeHtml(c.title)}</a> (${c.date}): ${escapeHtml(c.summary)}</li>`);
+  return {
+    title: CASE_STUDIES_TITLE,
+    description: CASE_STUDIES_DESCRIPTION,
+    path: CASE_STUDIES_PATH,
+    ogType: "website",
+    noindex: caseStudies.length === 0,
+    jsonLd: { "@context": "https://schema.org", "@graph": [blog, breadcrumbs(siteUrl, [CASE_STUDIES_NAME, CASE_STUDIES_PATH])] },
+    body:
+      `<main class="wrap prerender"><h1>${escapeHtml(CASE_STUDIES_NAME)}</h1><p>${escapeHtml(CASE_STUDIES_DESCRIPTION)}</p>` +
+      (list.length ? `<ol>${list.join("")}</ol>` : "") +
+      `</main>`,
+  };
+}
+
+/** A case study, with its full text for crawlers. */
+export function caseStudyMeta(c: RenderedCaseStudy, siteUrl?: string): PageMeta {
+  const url = absolute(caseStudyPath(c.slug), siteUrl);
+  const posting = {
+    ...blogPosting(c, siteUrl),
+    "@id": `${url ?? ""}#article`,
+    name: c.title,
+    mainEntityOfPage: url,
+    inLanguage: "en",
+    ...(c.tags.length > 0 && { keywords: c.tags.join(", ") }),
+    timeRequired: `PT${c.readingMinutes}M`,
+    isAccessibleForFree: true,
+    publisher: publisher(siteUrl),
+    isPartOf: { "@type": "Blog", "@id": blogId(siteUrl), name: CASE_STUDIES_NAME },
+  };
+  return {
+    title: caseStudyPageTitle(c.title),
+    description: truncate(c.summary),
+    path: caseStudyPath(c.slug),
+    ogType: "article",
+    jsonLd: {
+      "@context": "https://schema.org",
+      "@graph": [posting, breadcrumbs(siteUrl, [CASE_STUDIES_NAME, CASE_STUDIES_PATH], [c.title, caseStudyPath(c.slug)])],
+    },
+    body:
+      `<main class="wrap prerender"><p class="eyebrow">${escapeHtml(CASE_STUDIES_NAME)} · ${c.date}</p>` +
+      `<h1>${escapeHtml(c.title)}</h1><p>${escapeHtml(c.summary)}</p>${c.html}` +
+      `<p><a href="${CASE_STUDIES_PATH}">All case studies</a></p></main>`,
   };
 }
 
@@ -308,12 +380,9 @@ export function applyPageMeta(html: string, meta: PageMeta, base: string, siteUr
 
 // ---- sitemap & robots -------------------------------------------------------
 
-export function sitemap(questions: readonly Question[], siteUrl: string, lastmod: string, chapters: readonly Chapter[] = []): string {
-  const urls = [
-    "",
-    ...questions.filter((q) => q.id !== CUSTOM_QUESTION_ID).map((q) => questionPath(q.id)),
-    ...(chapters.length ? [TUTORIALS_PATH, ...chapters.map((c) => chapterPath(c.id))] : []),
-  ];
+/** Lists every page that search engines may index. */
+export function sitemap(pages: readonly PageMeta[], siteUrl: string, lastmod: string): string {
+  const urls = pages.filter((page) => !page.noindex).map((page) => page.path);
   return (
     `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
     urls.map((path) => `  <url><loc>${escapeHtml(new URL(path, siteUrl).href)}</loc><lastmod>${lastmod}</lastmod></url>`).join("\n") +

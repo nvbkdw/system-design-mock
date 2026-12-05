@@ -22,3 +22,14 @@ export const TUTORIALS_DESCRIPTION =
 
 /** Browser tab and search result title for a tutorial chapter. */
 export const chapterPageTitle = (chapterTitle: string) => `${chapterTitle} · ${TUTORIALS_NAME}`;
+
+export const CASE_STUDIES_NAME = "System Design Case Studies";
+
+export const CASE_STUDIES_TITLE = `${CASE_STUDIES_NAME} · ${SITE_NAME}`;
+
+export const CASE_STUDIES_DESCRIPTION =
+  "System design case studies, one system per post: the problem, the requirements, the architecture " +
+  "and the trade-offs behind it, with diagrams.";
+
+/** Browser tab and search result title for a case study. */
+export const caseStudyPageTitle = (title: string) => `${title} · ${CASE_STUDIES_NAME}`;

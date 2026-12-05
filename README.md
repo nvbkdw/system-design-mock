@@ -31,6 +31,8 @@ It's a static, client-side React app. It runs entirely in the browser, deploys t
 - **Self-review checklist** based on what interviewers score.
 - **Markdown export** that opens with a feedback prompt for an AI assistant, then the problem, timing, the diagrams (as Mermaid) and one section per phase. You can preview, copy or download it.
 - **Your own question:** paste any prompt and practice it the same way.
+- **Tutorial** at `/tutorials/`: a short book on the interview and the patterns to reach for in deep dives.
+- **Case studies** at `/case-study/`: a blog-style list, newest first, of worked designs, each on its own page (`/case-study/<title-in-kebab-case>/`) with an outline, Mermaid diagrams and links to older and newer posts.
 
 ## Getting started
 
@@ -78,10 +80,13 @@ Each page is generated with its own metadata, so search engines can index every 
 |---|---|---|
 | Home `/` | Title, description, canonical, Open Graph, Twitter card | `WebSite`, `WebApplication`, `HowTo` (the practice guide), `ItemList` of questions |
 | Question `/q/<id>/` | Title, description from the statement's first paragraph, canonical, Open Graph (`article`) | `LearningResource` with the statement, difficulty, tags and the six timed phases, plus `BreadcrumbList` |
+| Tutorial `/tutorials/`, chapter `/tutorials/<id>/` | Title, summary, canonical, Open Graph | `Course` with its chapters; each chapter a `LearningResource` with `BreadcrumbList` |
+| Case studies `/case-study/` | Title, description, canonical, Open Graph; `noindex` while empty | `Blog` with a `BlogPosting` per case study, plus `BreadcrumbList` |
+| Case study `/case-study/<slug>/` | Title, summary, canonical, Open Graph (`article`) | `BlogPosting` with date, author, tags and reading time, plus `BreadcrumbList` |
 | Your own question, 404 | `noindex` | none |
 
 - **Crawler-visible content:** each page's HTML also contains the question statement (or the question list on home) for crawlers that don't run JavaScript. React replaces it when the app loads.
-- **Sitemap:** `sitemap.xml` lists home and every bank question.
+- **Sitemap:** `sitemap.xml` lists every generated page except the `noindex` ones.
 - **robots.txt:** written to the site root and points at the sitemap. Crawlers only read `robots.txt` at the domain root, so it takes effect on a custom domain like this one. A project site at `https://<user>.github.io/<repo>/` has no root of its own; there, submit `sitemap.xml` in [Google Search Console](https://search.google.com/search-console) instead.
 
 Build locally with the deployed URL to preview the absolute URLs:
@@ -98,6 +103,17 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). In short: copy `questions/_template.md` 
 
 The tutorial at `/tutorials/` is a short book built from `tutorials/<NN>-<id>.md`. `NN` is the chapter number and `<id>` the URL slug, so chapters can be reordered without breaking links. Each file has `title` and `summary` front matter and a Markdown body that starts at `##`; raw HTML is rejected. Numbers must run 1, 2, 3… without gaps. Fenced ` ```mermaid ` blocks render as diagrams in the page. Link within a chapter with `#anchor` and to other chapters with `tutorials/<id>/#anchor`. `npm test` validates the book: format, Mermaid syntax and internal links.
 
+## Adding case studies
+
+Each case study is one Markdown file in `case-studies/`. Copy `case-studies/_template.md`, which documents the format:
+
+- **File name and URL come from the title.** The slug is the title in kebab-case (`Design a URL shortener` → `design-a-url-shortener`), the file must be `case-studies/<slug>.md`, and the page is `/case-study/<slug>/`. Changing a title therefore means renaming the file, and the page moves to a new URL.
+- **Front matter:** `title` (up to 100 chars), `summary` (up to 240; shown under the title, on the list and in search results) and `date` (`YYYY-MM-DD`; the list is newest first) are required. `tags` (up to 4, lowercase) and `author` are optional.
+- **Body:** Markdown that starts at `##`, with no raw HTML, like tutorial chapters. Fenced ` ```mermaid ` blocks render as diagrams. Link to other pages by their site path: `tutorials/<id>/#anchor`, `case-study/<slug>/`, `q/<id>/`.
+- Files starting with `_` are skipped, so a draft can live as `_<slug>.md` until it's ready.
+
+`npm test` validates every case study and the template: format, Mermaid syntax and links. `npm run dev` reloads on save and shows any problem in the browser.
+
 ## Architecture
 
 ```
@@ -106,20 +122,27 @@ plugins/questionBank.ts        Vite plugin: questions/*.md → `virtual:question
                                (statement HTML, practice page only); fails the build on errors
 tutorials/*.md                 Tutorial chapters, one file per chapter
 plugins/tutorialBook.ts        Vite plugin: tutorials/*.md → `virtual:tutorial-book` (rendered HTML, tutorial page only)
+case-studies/*.md              Case studies, one file per case study, named after its title
+plugins/caseStudies.ts         Vite plugin: case-studies/*.md → `virtual:case-studies` (entries for the list) and
+                               `virtual:case-study/<slug>` (one body each, loaded as its own chunk)
+plugins/renderArticle.ts       Markdown → HTML for chapters and case studies: heading ids, outline, in-page links
+plugins/contentFiles.ts        Reading a content folder; rebuild and reload when it changes
 plugins/seoPages.ts            Vite plugin: per-route pages with metadata, sitemap.xml, robots.txt, 404.html
 scripts/check-questions.ts     CLI validation for contributors and CI
 src/
   main.tsx                     Router basename from <base>; redirects old #/q/<id> links
-  app/App.tsx                  Path router (/q/<id>/, /tutorials/<id>/); practice and tutorial pages are lazy-loaded
+  app/App.tsx                  Path router (/q/<id>/, /tutorials/<id>/, /case-study/<slug>/); all but home lazy-loaded
   content/
     types.ts                   Question, Phase, RubricItem
     questionFormat.ts          Parser + validator for the question format (pure, tested)
+    documentFormat.ts          Front matter + Markdown body rules shared by chapters and case studies (pure, tested)
     tutorialFormat.ts          Parser + validator for tutorial chapters (pure, tested)
+    caseStudyFormat.ts         Parser + validator for case studies: title slug, date, reading time (pure, tested)
     questions.ts               Bank + the built-in "your own question" entry
     phases.ts                  Phase definitions, budgets, outlines, rubric
     site.ts, guide.ts          Site name and descriptions; "How to practice" steps
     seo.ts                     Page metadata, JSON-LD, sitemap, robots.txt (pure, tested)
-    routes.ts                  URL paths for questions and tutorial chapters
+    routes.ts                  URL paths for questions, tutorial chapters and case studies
   timer/
     PhaseTimer.ts              Framework-free timer state machine (tested)
     useTimerState.ts           Subscribes a component to timer ticks
@@ -138,7 +161,10 @@ src/
     DiagramCanvas.tsx          React Flow canvas: palette, connections, inspector
     BoxNode.tsx, flow.ts       Custom box shapes; model ↔ React Flow conversion
   home/                        Home page and question cards
+  reader/                      Shared by tutorials and case studies: Prose (article HTML + Mermaid diagrams),
+                               scroll-to-section, reading layout and prose styles
   tutorials/TutorialPage.tsx   Tutorial table of contents and chapter reader
+  caseStudies/CaseStudyPage.tsx  Case study list and case study page
   practice/
     PracticeSession.tsx        Owns the timer, record store, prompts and export
     RecordStore.ts             Answer state outside React; slice subscriptions
@@ -154,5 +180,6 @@ src/
 - **Timer derived from timestamps.** Elapsed time comes from `Date.now()` differences rather than counting ticks, so throttled background tabs stay accurate. Components subscribe through `useSyncExternalStore`, so only the clock-dependent parts re-render each tick.
 - **Answers outside React state.** Editors are uncontrolled. `RecordStore` holds answers and notifies only the components whose slice changed, so typing doesn't re-render the page.
 - **Path URLs backed by generated pages.** GitHub Pages has no rewrite rules, so every route is written as a real file at build time (`plugins/seoPages.ts`). That gives each question an indexable URL with its own metadata, without a server or a `404.html` redirect trick. Links from the earlier hash URLs (`#/q/<id>`) redirect to the new paths.
-- **Code splitting.** The editor (ProseMirror) ships only with the practice page, which keeps the home page at about 90 KB gzipped. React Flow is a separate chunk of about 60 KB that loads when the diagram panel opens. Mermaid (about 150 KB gzipped, plus the per-diagram-type chunk) loads only when a sequence preview first renders.
+- **Code splitting.** The editor (ProseMirror) ships only with the practice page, which keeps the home page at about 90 KB gzipped. React Flow is a separate chunk of about 60 KB that loads when the diagram panel opens. Mermaid (about 150 KB gzipped, plus the per-diagram-type chunk) loads only when a sequence preview or an article diagram first renders.
+- **One chunk per case study.** Case studies are open-ended like blog posts, so their bodies don't share one bundle (the tutorial, a fixed book, does). The list page loads only titles and summaries, and opening a case study downloads just its own HTML.
 - **Diagram model separate from React Flow.** The saved diagram is plain data (`src/diagram/types.ts`). The Mermaid export, storage and tests never touch the canvas library, so it could be swapped later. Mermaid uses classic shape syntax (`[( )]`, `{{ }}`) and generated ids (`n1`, `n2`) so GitHub renders it. Box positions are saved in the browser, but they aren't in the Mermaid output because Mermaid lays out the graph itself.

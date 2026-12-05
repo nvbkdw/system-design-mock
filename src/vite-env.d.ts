@@ -28,3 +28,10 @@ declare module "virtual:tutorial-book" {
   const chapters: import("./content/types").RenderedChapter[];
   export default chapters;
 }
+
+declare module "virtual:case-studies" {
+  /** Case studies newest first, without their bodies. */
+  export const caseStudies: import("./content/types").CaseStudyEntry[];
+  /** Imports a case study's body, rendered to HTML at build time. Each body is its own chunk. */
+  export function loadCaseStudy(slug: string): Promise<import("./content/types").RenderedArticle>;
+}

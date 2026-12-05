@@ -26,3 +26,8 @@ export function relativeTime(timestamp: number | undefined, now = Date.now()): s
   const days = Math.round(hours / 24);
   return days === 1 ? "yesterday" : `${days} days ago`;
 }
+
+/** "Dec 5, 2026" for "2026-12-05", whatever the reader's time zone. */
+export function formatDate(isoDate: string): string {
+  return new Date(isoDate).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric", timeZone: "UTC" });
+}

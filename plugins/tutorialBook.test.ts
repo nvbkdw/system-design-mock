@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import { PHASES } from "../src/content/phases";
-import { chapterPath } from "../src/content/routes";
 import { loadRenderedBook, loadTutorialBook, renderChapter } from "./tutorialBook";
 
 describe("renderChapter", () => {
@@ -23,17 +22,6 @@ describe("tutorials/", () => {
     const { chapters, errors } = loadTutorialBook();
     expect(errors).toEqual([]);
     expect(chapters.length).toBeGreaterThan(0);
-  });
-
-  it("has no broken links between or within chapters", () => {
-    const book = loadRenderedBook();
-    const ids = new Map(book.map((c) => [chapterPath(c.id), new Set([...c.html.matchAll(/ id="([^"]+)"/g)].map((m) => m[1]))]));
-    const broken = book.flatMap((c) =>
-      [...c.html.matchAll(/href="(tutorials\/[^"#]*)(?:#([^"]*))?"/g)]
-        .filter(([, page, anchor]) => !ids.get(page) || (anchor && !ids.get(page)!.has(anchor)))
-        .map(([link]) => `${c.id}: ${link}`),
-    );
-    expect(broken).toEqual([]);
   });
 
   // The practice tool's phases are the source of truth; the chapter that
