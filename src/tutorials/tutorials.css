@@ -15,12 +15,7 @@
 .chapter-item-title a:hover { color: var(--accent); }
 .chapter-item-summary { color: var(--muted); margin-top: 0.35rem; }
 
-/* ---- chapter reader: sticky contents beside a readable column ---- */
-.reader { display: grid; grid-template-columns: 15rem minmax(0, 1fr); gap: 3rem; padding-block: 2.5rem 4rem; }
-.reader-toc {
-  position: sticky; top: 1.5rem; align-self: start; max-height: calc(100vh - 3rem); overflow-y: auto;
-  display: grid; gap: 0.75rem; font-size: var(--step--1);
-}
+/* ---- chapter reader: the book's contents in the outline column (layout in reader/reader.css) ---- */
 .toc-book { font: 600 var(--step--1) / 1.3 var(--font-display); color: var(--muted); text-decoration: none; }
 .toc-book:hover { color: var(--ink); }
 .toc-chapters, .toc-sections { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.25rem; }
@@ -32,61 +27,8 @@
 .toc-sections a { color: var(--muted); text-decoration: none; }
 .toc-sections a:hover { color: var(--ink); }
 
-.reader-main { display: grid; gap: 3rem; max-width: 74ch; }
 .reader-title { font-size: clamp(var(--step-3), 4.5vw, var(--step-4)); letter-spacing: -0.02em; margin: 0.4rem 0 1.5rem; }
 
-/* ---- chapter body (Markdown) ---- */
-.prose { display: grid; gap: 1rem; line-height: 1.7; }
-.prose h2, .prose h3 { scroll-margin-top: 1.5rem; }
-.prose h2 { font-size: var(--step-2); margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--line); }
-.prose h3 { font-size: var(--step-1); margin-top: 0.75rem; }
-.prose ul, .prose ol { margin: 0; padding-left: 1.4rem; display: grid; gap: 0.35rem; }
-.prose strong { color: var(--ink); }
-.prose code { background: var(--code-inline); border-radius: 4px; padding: 0.1em 0.35em; }
-.prose blockquote {
-  margin: 0; padding: 0.75rem 1rem; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 6px 6px 0;
-}
-/* Tables scroll on their own instead of widening the page. */
-.prose table { display: block; overflow-x: auto; border-collapse: collapse; font-size: var(--step--1); line-height: 1.5; }
-.prose th, .prose td { border: 1px solid var(--line); padding: 0.5rem 0.7rem; text-align: left; vertical-align: top; min-width: 9rem; }
-.prose th { background: var(--surface); font-weight: 600; }
-
-/* Mermaid diagrams: centered, scroll sideways on narrow screens. */
-.prose .diagram {
-  margin: 0; padding: 1rem; overflow-x: auto; text-align: center;
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-}
-.prose .diagram svg { height: auto; max-width: 100%; }
-.prose pre { margin: 0; padding: 0.85rem 1rem; overflow-x: auto; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; }
-.prose pre code { background: none; padding: 0; }
-/* A diagram that failed to render keeps its source, with the error below. */
-.prose pre[data-error]::after { content: attr(data-error); display: block; margin-top: 0.75rem; color: var(--over); white-space: pre-wrap; }
-
-.pager { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; border-top: 1px solid var(--line); padding-top: 1.5rem; }
-.pager-link {
-  display: grid; gap: 0.25rem; padding: 0.9rem 1rem; border: 1px solid var(--line); border-radius: var(--radius);
-  color: var(--ink); text-decoration: none; font-weight: 600;
-}
-.pager-link:hover { border-color: var(--accent); }
-.pager-next { text-align: right; }
-.pager-dir { font: 500 0.75rem / 1.4 var(--font-mono); text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-
 @media (max-width: 900px) {
-  .reader { grid-template-columns: minmax(0, 1fr); gap: 1.5rem; padding-top: 1.5rem; }
-  .reader-toc { position: static; max-height: none; padding-bottom: 1rem; border-bottom: 1px solid var(--line); }
   .toc-sections { display: none; }
-}
-@media (max-width: 560px) {
-  /* Mermaid diagrams: centered, scroll sideways on narrow screens. */
-.prose .diagram {
-  margin: 0; padding: 1rem; overflow-x: auto; text-align: center;
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-}
-.prose .diagram svg { height: auto; max-width: 100%; }
-.prose pre { margin: 0; padding: 0.85rem 1rem; overflow-x: auto; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; }
-.prose pre code { background: none; padding: 0; }
-/* A diagram that failed to render keeps its source, with the error below. */
-.prose pre[data-error]::after { content: attr(data-error); display: block; margin-top: 0.75rem; color: var(--over); white-space: pre-wrap; }
-
-.pager { grid-template-columns: 1fr; }
 }

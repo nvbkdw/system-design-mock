@@ -37,10 +37,17 @@ export interface RubricItem {
 
 export const CUSTOM_QUESTION_ID = "custom";
 
-/** A heading inside a tutorial chapter, for the chapter outline and deep links. */
-export interface ChapterSection {
+/** A ## heading in a rendered article, for its outline and deep links. */
+export interface Section {
   id: string;
   title: string;
+}
+
+/** An article body (tutorial chapter, case study) rendered to HTML at build time. */
+export interface RenderedArticle {
+  html: string;
+  /** The ## headings, in order. */
+  sections: Section[];
 }
 
 /** A tutorial chapter, compiled from tutorials/<NN>-<id>.md. */
@@ -55,9 +62,26 @@ export interface Chapter {
   markdown: string;
 }
 
-/** A chapter with its body rendered to HTML at build time. */
-export interface RenderedChapter extends Chapter {
-  html: string;
-  /** The chapter's ## headings, in order. */
-  sections: ChapterSection[];
+export type RenderedChapter = Chapter & RenderedArticle;
+
+/** A case study, compiled from case-studies/<slug>.md. */
+export interface CaseStudy {
+  /** URL slug: the title in kebab-case, which is also the file name. */
+  slug: string;
+  title: string;
+  /** One or two sentences for the list page, the lede and the meta description. */
+  summary: string;
+  /** Publication date, YYYY-MM-DD. */
+  date: string;
+  tags: string[];
+  author?: string;
+  /** Estimated reading time in whole minutes. */
+  readingMinutes: number;
+  /** The body (Markdown after the front matter). */
+  markdown: string;
 }
+
+/** A case study without its body: what the list page carries. */
+export type CaseStudyEntry = Omit<CaseStudy, "markdown">;
+
+export type RenderedCaseStudy = CaseStudy & RenderedArticle;

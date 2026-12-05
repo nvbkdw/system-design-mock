@@ -13,3 +13,13 @@ export const chapterPath = (id: string) => `${TUTORIALS_PATH}${id}/`;
 /** Router paths for the tutorials pages. */
 export const TUTORIALS_ROUTE = "/" + TUTORIALS_PATH;
 export const chapterRoute = (id: string) => "/" + chapterPath(id);
+
+/** Path of the case study list relative to the site root. */
+export const CASE_STUDIES_PATH = "case-study/";
+
+/** Path of a case study relative to the site root, e.g. "case-study/design-a-url-shortener/". */
+export const caseStudyPath = (slug: string) => `${CASE_STUDIES_PATH}${slug}/`;
+
+/** Router paths for the case study pages. */
+export const CASE_STUDIES_ROUTE = "/" + CASE_STUDIES_PATH;
+export const caseStudyRoute = (slug: string) => "/" + caseStudyPath(slug);

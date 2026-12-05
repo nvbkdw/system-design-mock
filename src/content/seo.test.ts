@@ -4,9 +4,12 @@ import { GUIDE_STEPS } from "./guide";
 import { PHASES } from "./phases";
 import {
   applyPageMeta,
+  caseStudiesMeta,
+  caseStudyMeta,
   chapterMeta,
   homeMeta,
   jsonForScript,
+  pageBase,
   questionDescription,
   questionMeta,
   renderHead,
@@ -15,7 +18,7 @@ import {
   truncate,
   tutorialsMeta,
 } from "./seo";
-import type { Question, RenderedChapter } from "./types";
+import type { Question, RenderedCaseStudy, RenderedChapter } from "./types";
 
 const SITE = "https://example.github.io/repo/";
 const question: Question = {
@@ -36,6 +39,18 @@ const chapter: RenderedChapter = {
   markdown: "## Clock",
   html: '<h2 id="clock">Clock</h2>',
   sections: [{ id: "clock", title: "Clock" }],
+};
+const caseStudy: RenderedCaseStudy = {
+  slug: "design-a-url-shortener",
+  title: "Design a URL shortener",
+  summary: "Short links & redirects at 100K requests a second.",
+  date: "2026-12-05",
+  tags: ["storage", "caching"],
+  author: "octocat",
+  readingMinutes: 7,
+  markdown: "## Requirements",
+  html: '<h2 id="requirements">Requirements</h2>',
+  sections: [{ id: "requirements", title: "Requirements" }],
 };
 const TEMPLATE =
   '<!doctype html><html><head>\n<meta charset="utf-8" />\n<title>Old</title>\n<meta name="description" content="old" />\n' +
@@ -125,6 +140,62 @@ describe("tutorialsMeta / chapterMeta", () => {
   });
 });
 
+describe("caseStudiesMeta / caseStudyMeta", () => {
+  it("lists the case studies as posts of a blog", () => {
+    const meta = caseStudiesMeta([caseStudy], SITE);
+    expect(meta.path).toBe("case-study/");
+    expect(meta.noindex).toBe(false);
+    const [blog] = graph(meta);
+    expect(blog).toMatchObject({ "@type": "Blog", "@id": SITE + "case-study/#blog" });
+    expect(blog.blogPost).toEqual([
+      {
+        "@type": "BlogPosting",
+        headline: caseStudy.title,
+        description: caseStudy.summary,
+        datePublished: "2026-12-05",
+        url: SITE + "case-study/design-a-url-shortener/",
+        author: { "@type": "Person", name: "octocat" },
+      },
+    ]);
+    expect(meta.body).toContain(
+      '<a href="case-study/design-a-url-shortener/">Design a URL shortener</a> (2026-12-05): Short links &amp; redirects at 100K requests a second.',
+    );
+  });
+
+  it("keeps an empty list out of search results", () => {
+    const meta = caseStudiesMeta([], SITE);
+    expect(meta.noindex).toBe(true);
+    expect(meta.body).not.toContain("<ol>");
+  });
+
+  it("describes a case study as a BlogPosting with its full text for crawlers", () => {
+    const meta = caseStudyMeta(caseStudy, SITE);
+    expect(meta.path).toBe("case-study/design-a-url-shortener/");
+    expect(meta.title).toBe("Design a URL shortener · System Design Case Studies");
+    expect(meta.ogType).toBe("article");
+    expect(meta.body).toContain(caseStudy.html);
+    const [posting, breadcrumbs] = graph(meta);
+    expect(posting).toMatchObject({
+      "@type": "BlogPosting",
+      datePublished: "2026-12-05",
+      keywords: "storage, caching",
+      timeRequired: "PT7M",
+      isPartOf: expect.objectContaining({ "@id": SITE + "case-study/#blog" }),
+    });
+    expect((breadcrumbs.itemListElement as { item: string }[]).map((i) => i.item)).toEqual([
+      SITE,
+      SITE + "case-study/",
+      SITE + "case-study/design-a-url-shortener/",
+    ]);
+  });
+
+  it("leaves out the author and keywords when the case study has none", () => {
+    const [posting] = graph(caseStudyMeta({ ...caseStudy, author: undefined, tags: [] }, SITE));
+    expect(posting).not.toHaveProperty("author");
+    expect(posting).not.toHaveProperty("keywords");
+  });
+});
+
 describe("renderHead / applyPageMeta", () => {
   it("replaces the template title and description, keeping charset first and <base> before relative URLs", () => {
     const html = applyPageMeta(TEMPLATE, questionMeta(question, SITE), "../../", SITE);
@@ -139,6 +210,12 @@ describe("renderHead / applyPageMeta", () => {
     expect(html).toContain('<div id="root"><main class="wrap prerender">');
   });
 
+  it("points <base> from each page back to the site root", () => {
+    expect(pageBase("")).toBe("./");
+    expect(pageBase("tutorials/")).toBe("../");
+    expect(pageBase("case-study/design-a-url-shortener/")).toBe("../../");
+  });
+
   it("omits absolute URLs when the site URL is unknown", () => {
     const head = renderHead(questionMeta(question), "../../");
     expect(head).not.toContain("canonical");
@@ -151,19 +228,24 @@ describe("renderHead / applyPageMeta", () => {
 });
 
 describe("sitemap and robots", () => {
-  it("lists home and bank questions, not the custom question", () => {
-    const xml = sitemap([question, CUSTOM_QUESTION], SITE, "2026-10-24");
-    expect(xml).toContain("<loc>https://example.github.io/repo/</loc>");
-    expect(xml).toContain("<loc>https://example.github.io/repo/q/url-shortener/</loc>");
-    expect(xml).not.toContain("q/custom/");
+  it("lists every indexable page, not the custom question or an empty case study list", () => {
+    const pages = [
+      homeMeta([question], SITE),
+      questionMeta(question, SITE),
+      questionMeta(CUSTOM_QUESTION, SITE),
+      tutorialsMeta([chapter], SITE),
+      chapterMeta(chapter, SITE),
+      caseStudiesMeta([], SITE),
+    ];
+    const locs = [...sitemap(pages, SITE, "2026-10-24").matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => m[1]);
+    expect(locs).toEqual([SITE, SITE + "q/url-shortener/", SITE + "tutorials/", SITE + "tutorials/interview-format/"]);
     expect(robotsTxt(SITE)).toContain("Sitemap: https://example.github.io/repo/sitemap.xml");
     expect(robotsTxt()).not.toContain("Sitemap");
   });
 
-  it("lists the tutorial and its chapters when there are any", () => {
-    expect(sitemap([question], SITE, "2026-10-24")).not.toContain("tutorials/");
-    const xml = sitemap([question], SITE, "2026-10-24", [chapter]);
-    expect(xml).toContain("<loc>https://example.github.io/repo/tutorials/</loc>");
-    expect(xml).toContain("<loc>https://example.github.io/repo/tutorials/interview-format/</loc>");
+  it("lists the case studies once there are some", () => {
+    const xml = sitemap([caseStudiesMeta([caseStudy], SITE), caseStudyMeta(caseStudy, SITE)], SITE, "2026-10-24");
+    expect(xml).toContain("<loc>https://example.github.io/repo/case-study/</loc>");
+    expect(xml).toContain("<loc>https://example.github.io/repo/case-study/design-a-url-shortener/</loc>");
   });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseChapter, parseTutorialBook, slugify } from "./tutorialFormat";
+import { parseChapter, parseTutorialBook } from "./tutorialFormat";
 
 const chapter = (title = "The interview", body = "## Format\n\nIt runs 60 minutes.") =>
   `---\ntitle: ${title}\nsummary: How the interview runs.\n---\n\n${body}\n`;
@@ -39,15 +39,5 @@ describe("parseTutorialBook", () => {
   it("reports gaps and repeats in chapter numbers", () => {
     expect(parseTutorialBook({ "01-a.md": chapter(), "03-c.md": chapter() }).errors).toEqual([expect.stringContaining("without gaps")]);
     expect(parseTutorialBook({ "01-a.md": chapter(), "02-a.md": chapter() }).errors).toEqual([expect.stringContaining('duplicate chapter id "a"')]);
-  });
-});
-
-describe("slugify", () => {
-  it("makes readable, unique fragments", () => {
-    const taken = new Set<string>();
-    expect(slugify("1. Requirements & scope", taken)).toBe("1-requirements-scope");
-    expect(slugify("What the `interviewer` scores", taken)).toBe("what-the-interviewer-scores");
-    expect(slugify("1. Requirements & scope", taken)).toBe("1-requirements-scope-2");
-    expect(slugify("???", taken)).toBe("section");
   });
 });

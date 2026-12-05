@@ -18,7 +18,7 @@ const SECTIONS = {
 type SectionName = keyof typeof SECTIONS;
 
 const ID_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
-const TAG_PATTERN = /^[a-z0-9][a-z0-9 -]{0,23}$/;
+export const TAG_PATTERN = /^[a-z0-9][a-z0-9 -]{0,23}$/;
 const LIMITS = { title: 80, statementMin: 80, statementMax: 6000, bullet: 240, minBullets: 3, maxTags: 4 };
 // The statement's HTML is injected into the page, so raw HTML is rejected to
 // keep the markup limited to what Markdown produces.
