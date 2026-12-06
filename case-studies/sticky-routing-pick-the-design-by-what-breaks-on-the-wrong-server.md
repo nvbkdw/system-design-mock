@@ -9,18 +9,19 @@ tags: [routing, consistent hashing, sharding, multi-tenant]
 
 System designs use it for four reasons:
 - **In-memory sessions.** A web app that keeps sessions in process memory needs each browser to return to the server that created its session. Load-balancer cookies exist for this case.
-- **Cache locality.** A server that already holds a tenant's data answers faster and spares the database a read. Distributed caches route each key to the node that caches it. Consistent hashing was introduced for exactly this, in a 1997 paper on distributed web caching (Karger et al.).
+- **Cache locality.** A server that already holds a user's data answers faster and spares the database a read. Distributed caches route each key to the node that caches it. Consistent hashing was introduced for exactly this, in a 1997 paper on distributed web caching (Karger et al.).
 - **Single ownership.** Some state must have exactly one writer, such as a document that several people edit live, a shard's primary, or a game room. Every request for that state has to reach its owner. Sharded services such as Google's Slicer and Meta's Shard Manager assign each key an owner and route to it, and so do AWS's cell-based architectures.
 - **Tenant isolation.** Confining each tenant to a few servers limits how far a noisy or crashing tenant can spread. Grafana Mimir does this for tenant queries.
 
 Stickiness has costs. Tying keys to servers means a hot key overloads its server, and every failure, deploy or scale-out has to move some keys, along with whatever state came with them. How tightly to tie them depends on the reason, so the question that picks the design is **what breaks when a request lands on the wrong server?**
 
+- **The user's session, which lives in one server's memory.** Pin the browser to that server with a load-balancer cookie. This is what most people mean by sticky sessions, and its cost is that a server's failure logs its users out.
 - **Nothing, after a session lookup.** Don't make routing sticky. Put the session in a shared store and let any server answer.
-- **A cold cache.** Hash the key so every gateway picks the same destination. Use a hash that moves only the keys it must. Growing from 10 to 11 cells moved 90,876 of 100,000 keys under `hash % N`, and 9,054 under rendezvous hashing.
+- **A cold cache.** Hash the key so every gateway picks the same destination. Use a hash that moves only the keys it must. Growing from 10 to 11 servers moved 90,876 of 100,000 keys under `hash % N`, and 9,040 under rendezvous hashing.
 - **Isolation.** A bad tenant whose requests can reach any server can hurt every other tenant. Give each tenant a small, repeatable subset of servers, which is called shuffle sharding.
 - **A second writer.** Stickiness is now a correctness property. Record each key's home cell in a directory, and fence the old owner every time you move one. A hash can't do this, because it reassigns owners whenever membership changes, without moving any data.
 
-One example runs through the post: workspace `t42` in a multi-tenant document app. You open it on your laptop on Monday and on your phone a week later. In between, the gateways restart, a deploy replaces every web server, and the fleet grows from 10 cells to 11.
+One example runs through the post, and it starts with the most common case. Ana logs in to a web app that runs on a pool of web servers behind a load balancer. The server that handled her login keeps her session in memory, so her next request has to come back to it. The example then grows in two steps. First, the app caches each user's data in memory, and Ana uses it from her laptop and her phone. Then Ana and her teammates edit documents together in a shared workspace, `t42`. Each step makes a misroute more expensive.
 
 **Who this is for.** You know L7 load balancers, cookies and sessions, and sharding by `hash % N`. You've heard of consistent hashing, maybe while preparing for a system design interview, but you haven't designed affinity routing. By the end you should be able to choose a stickiness mechanism from what a misroute would break, predict how many keys each hashing algorithm moves when the fleet changes, and list what exclusive ownership needs beyond routing.
 
@@ -28,33 +29,38 @@ One example runs through the post: workspace `t42` in a multi-tenant document ap
 
 ---
 
-## Requirements: one workspace, two devices, a fleet that keeps changing
+## Requirements: from one user's session to a shared workspace
 
-Every option below is judged against these requirements, so they come first.
+Every option below is judged against these requirements, so they come first. They come in three stages, from the most common use of sticky routing to the most demanding. Each stage keeps the requirements of the stages before it.
 
-The example is a multi-tenant app for collaborative documents. Requests go from the browser through a fleet of HTTP gateways to web servers. The servers are grouped into **cells**. A cell is a group of servers plus the storage for the workspaces it serves, and it can fail without taking other cells down with it. AWS calls this a cell-based architecture ([AWS cells][cells]). Workspace `t42` lives in `cell-7`, which has three web servers.
+The example is a web app for collaborative documents. Requests go from the browser, through a fleet of HTTP gateways (load balancers that can read HTTP), to a pool of web servers. Servers come and go every day as deploys replace them and autoscaling adds them.
 
-- **Repeat visits:** requests for `t42` should return to the same cell after:
-  - a visit from a second device, which carries a different session ID;
-  - a new login after the session cookie expired;
-  - a restart of the gateway that handled the previous request;
-  - the replacement of every web server during a rollout.
-- **Fleet changes:** cells are added as the product grows (10 to 11 in the examples). Servers come and go every day.
-- **Skewed load:** tenant sizes are uneven, and one workspace can send a large share of all traffic.
-- **The open question:** what breaks if a request for `t42` reaches a server outside `cell-7`? The rest of the post answers it three ways, and each answer leads to a different design.
+1. **Ana's session: the common case.** Ana logs in, and the server that handled the login, `web-3`, keeps her session in memory. The session holds who she is and a draft she hasn't saved yet. Her browser holds a session cookie.
+   - **Requirement:** every request from her browser reaches `web-3`, or her session survives landing somewhere else.
+   - **A misroute breaks:** her login and her draft. She's logged out.
+2. **Ana's data, on any device.** Each server keeps a warm in-memory cache of some users' documents and permissions, so repeat requests skip the database. Ana uses the app on her laptop and her phone, which hold different session IDs.
+   - **Requirement:** both devices reach the server that holds her cache. That has to hold across new logins and gateway restarts, and while the pool grows from 10 servers to 11.
+   - **A misroute breaks:** nothing visible. It costs a cold cache: slower responses and extra database reads.
+3. **A shared workspace with one writer.** Ana and her teammates edit documents in workspace `t42` live, and the live state of each document must have exactly one writer. At this stage the servers are grouped into **cells**. A cell is a group of servers plus the storage for the workspaces it serves, and it can fail without taking other cells down with it. AWS calls this a cell-based architecture ([AWS cells][cells]). Workspace `t42` lives in `cell-7`, which has three web servers.
+   - **Requirement:** every collaborator's requests for `t42` reach `cell-7` until an operator moves `t42`, and a move never leaves two writers.
+   - **A misroute breaks:** correctness. Two writers can lose each other's updates.
 
-### The routing key is the workspace, not the session
+Two requirements apply at every stage:
+- **Skewed load:** users and workspaces are uneven, and one key can send a large share of all traffic.
+- **Isolation:** one key's bad requests shouldn't take down every server.
 
-Choose what the mechanism keys on before choosing the mechanism, because the key decides which requests can ever meet. The laptop and the phone hold different session IDs, so anything keyed on the session sends them to different places. Have the gateway authenticate the request first, then derive the key from the entity that owns the state:
-- **A personal inbox:** the user ID.
-- **A shared workspace:** the workspace ID, so every collaborator reaches the same owner.
-- **One very large document:** the document ID, if the application can safely serve one workspace from several places.
+### The routing key follows the state
 
-An anonymous visitor has no identity to key on. A random first-party cookie gives one browser affinity until the cookie is cleared ([MDN Set-Cookie][set-cookie]). Rotating the session ID at login, which OWASP recommends, doesn't disturb any of this, because the key comes from the workspace, not from the session ([OWASP session management][session]). Finally, have the gateway drop any internal routing header a client sends, so a client can't choose its own cell.
+Choose what the mechanism keys on before choosing the mechanism, because the key decides which requests can ever meet. Key on whatever the server holds:
+- **Session state (stage 1):** the session, which the browser identifies with a cookie such as `Cookie: __Host-sid=...`. Only requests from that browser meet. A second device starts a separate session, and so does a new login.
+- **A per-user cache (stage 2):** the user ID, which the gateway derives after it authenticates the request. The laptop and the phone hold different session IDs but resolve to the same user, so their requests meet.
+- **Shared state (stage 3):** the workspace ID, so every collaborator reaches the same owner. Use a document ID instead if the application can safely serve one workspace from several places.
+
+An anonymous visitor has no user ID. A random first-party cookie gives one browser affinity until the cookie is cleared ([MDN Set-Cookie][set-cookie]). OWASP recommends rotating the session ID at login ([OWASP session management][session]). If you route by hashing the session ID, that rotation changes the route at login. A load-balancer cookie and a user ID don't change. Finally, have the gateway drop any internal routing header a client sends, so a client can't choose its own server.
 
 ## The options: where the choice lives, and how strong it is
 
-The next request for `t42` may reach a different gateway than the last one did. That gateway has to reach the same decision, so each option is an answer to "how does it know?" Either the browser carries the choice, the network address implies it, a hash recomputes it, or a shared record stores it. The options also differ in strength. A **soft** affinity is a preference: breaking it costs latency. A **hard** affinity is ownership: breaking it costs correctness.
+The next request from Ana's browser may reach a different gateway than the last one did. That gateway has to reach the same decision, so each option is an answer to "how does it know?" Either the browser carries the choice, the network address implies it, a hash recomputes it, or a shared record stores it. The options also differ in strength. A **soft** affinity is a preference: breaking it costs latency. A **hard** affinity is ownership: breaking it costs correctness.
 
 ### No stickiness: keep state where every server can read it
 
@@ -62,12 +68,13 @@ The cheapest sticky routing is none. If no server holds state that another serve
 
 - **How it works:** keep the session in a shared store, or in a signed token that the gateway verifies locally. Balance each request independently. Envoy's least-request balancer, for example, "selects N random available hosts as specified in the configuration (2 by default) and picks the host which has the fewest active requests" ([Envoy load balancers][envoy-lb]).
 - **What it survives:** everything on the requirements list, because no routing choice exists to lose.
-- **Where it breaks:** when the state is large. A session fits in a store lookup. A warm copy of a workspace's documents and permissions doesn't.
-- **Fits:** login continuity. That's the whole requirement for many applications.
+- **What it costs:** every request reads the session store, so the store's latency is added to every request and its availability becomes the app's. A signed token avoids the store, but you can't revoke it before it expires unless you keep a list of revoked tokens.
+- **Where it breaks:** when the state is large. A session fits in a store lookup. A warm copy of a user's documents and permissions doesn't.
+- **Fits:** stage 1, once the session is out of server memory. For many applications, login continuity is the whole requirement.
 
 ### Load-balancer cookie: the browser carries the choice
 
-This is the usual retrofit for an application that keeps sessions in process memory, because it needs no application changes.
+This is what most people mean by sticky sessions, and it's the most common form of sticky routing. The load balancer pins Ana's browser to `web-3`, the server that holds her session, and the application doesn't change.
 
 - **How it works:** the load balancer picks a server or pool and encodes the choice in a cookie. AWS Application Load Balancer (ALB) uses two cookies:
   - `AWSALB`, a duration-based cookie that pins a browser to one target ([ALB target group attributes][alb-target]);
@@ -81,7 +88,7 @@ This is the usual retrofit for an application that keeps sessions in process mem
   - Existing cookies keep pointing at old servers, so a server added during a traffic spike receives only new sessions.
   - For weighted groups, if "one of the target groups is empty or has only unhealthy targets, the load balancer does not automatically fail over to a target group with healthy targets" ([ALB listener rules][alb-groups]).
 - **A variant:** the balancer remembers the choice instead of the browser. HAProxy's stick tables do this, and "a peers section enables the replication of stick table data between two or more load balancers" ([HAProxy stick tables][haproxy]). Without replication, a choice kept in one proxy's memory lasts only as long as requests keep going through that proxy.
-- **Fits:** keeping a legacy app's in-process sessions working while you move them out, and pinning one browser to a canary or rollout cohort.
+- **Fits:** stage 1 with sessions in server memory, when losing a server's sessions on failure or redeploy is acceptable. It's also the way to pin one browser to a canary or rollout cohort.
 
 ### Source IP: the network address is the key
 
@@ -95,16 +102,16 @@ This option needs nothing from HTTP, which makes it tempting at layer 4. It keys
 
 ### Hash of the routing key: every gateway recomputes the choice
 
-This option needs no stored state. Every gateway that has the same list of cells and the same hash function computes the same answer for `t42`.
+This option needs no stored state. Every gateway that has the same list of servers and the same hash function computes the same answer for Ana's user ID, `user-42`.
 
-- **How it works:** after authentication, the gateway hashes the routing key over the list of destinations. The destination can be a cell, or a server within a pool.
-- **What it survives:** a second device, a new login, a gateway restart, and a rollout. When the destination is a cell, replacing the servers inside it changes nothing.
+- **How it works:** after authentication, the gateway hashes the routing key over the list of destinations. The destination can be a server in a pool, or a whole cell.
+- **What it survives:** a second device and a new login, when the key is the user ID. It also survives a gateway restart. When the destination is a cell, replacing the servers inside it changes nothing.
 - **Where it breaks:**
   - A fleet change moves some keys. How many depends on the algorithm, and it ranges from 9% to 91% in the [next section](#hashing-algorithms-how-many-keys-move-when-the-fleet-changes).
   - Gateways that see different membership disagree (see [Agreement](#agreement-every-gateway-must-see-the-same-membership)).
   - It balances keys, not traffic.
   - It moves no data.
-- **Fits:** soft affinity, where a misroute costs a cache miss.
+- **Fits:** stage 2, and soft affinity in general, where a misroute costs a cache miss.
 
 ### Subset (shuffle sharding): a small, repeatable set of servers per tenant
 
@@ -113,12 +120,12 @@ A single destination caps a tenant at one server's capacity, and the whole fleet
 - **How it works:** a hash picks *k* of the *N* servers for each tenant, and each request is balanced across the tenant's subset. Grafana Mimir caps the queriers for one tenant this way: "only the specified number of queriers are eligible to execute queries for a given tenant" ([Grafana Mimir shuffle sharding][mimir]).
 - **Why it's stable:** in Mimir, "adding or removing an instance from the hash ring leads to, at most, only one instance changed in each tenant's shard."
 - **Why it isolates:** Mimir documents a "query of death," a query that crashes every querier that runs it. Without a limit, "this cascading failure can potentially result in all running queriers to crash, one by one." Mimir also adds an experimental delay (`-query-frontend.querier-forget-delay`) before it hands a crashed querier's tenant to a replacement.
-- **Where it breaks:** a subset caps a tenant's burst capacity, and subsets overlap. In the experiment, 70.7% of tenants share at least one cell with a given tenant (see [Isolation](#isolation-subsets-contain-a-bad-tenant-but-they-overlap)).
+- **Where it breaks:** a subset caps a tenant's burst capacity, and subsets overlap. In the experiment, 70.7% of keys share at least one server with a given key (see [Isolation](#isolation-subsets-contain-a-bad-tenant-but-they-overlap)).
 - **Fits:** soft affinity combined with tenant isolation.
 
 ### Directory of home cells: a shared record holds the choice
 
-This is the only option that can express "cell 7 *owns* `t42`," because it's the only one in which a move happens deliberately rather than as a side effect of membership.
+This is stage 3's option. It's the only one that can express "cell 7 *owns* `t42`," because it's the only one in which a move happens deliberately rather than as a side effect of membership.
 
 - **How it works:** at provisioning, write a placement record such as `t42 → (cell-7, generation 18)` to an authoritative store. AWS's guidance keeps the "user to cell mapping" in DynamoDB ([AWS cell-based architecture guidance][dynamodb]). Gateways serve lookups from memory. In one AWS design, "the cell mapping lives in memory on the router," and a listener refreshes that memory whenever the mapping file in S3 changes ([AWS in-memory cell router][in-memory]).
 - **What it survives:** everything on the requirements list. Adding a cell moves zero workspaces, so you have to place new tenants there or migrate existing ones on purpose.
@@ -130,76 +137,76 @@ This is the only option that can express "cell 7 *owns* `t42`," because it's the
 | Option | Where the choice lives | Second device | Gateway restart | Servers replaced | Cell or server added | Can mean "exclusive owner" |
 |---|---|---|---|---|---|---|
 | No stickiness | Nowhere: state is shared | Yes | Yes | Yes | Nothing to move | No: the store owns state |
-| LB cookie to a server | Browser | No | Yes | No: re-picked | Old pins stay; new servers get new sessions only | No |
+| LB cookie to a server (sticky sessions) | Browser | No | Yes | No: re-picked, and in-memory sessions are lost | Old pins stay; new servers get new sessions only | No |
 | LB cookie to a pool | Browser | No | Yes | Yes | New pools get new sessions only | No |
 | Source IP | Client's address | No | Depends on the balancer | Depends on the balancer | Depends on the balancer | No |
-| Hash of routing key | Recomputed by each gateway | Yes | Yes | Yes, if the destination is a cell | About 1/(N+1) of keys move | No |
+| Hash of routing key | Recomputed by each gateway | Yes, if keyed on the user | Yes | Yes, if the destination is a cell | About 1/(N+1) of keys move | No |
 | Subset | Recomputed by each gateway | Yes | Yes | Yes | About k/(N+1) of subsets change one member | No |
 | Directory | Shared record | Yes | Yes | Yes | Nothing moves until you move it | Yes, with generations and fencing |
 
 ## Hashing algorithms: how many keys move when the fleet changes
 
-If you choose the hash or the subset option, the algorithm decides what each fleet change costs. Every moved key is a cold cache at its new destination. If destinations own data, every moved key is a migration. The best any algorithm can do is **minimal disruption**: when a cell is added, only the new cell's fair share of keys moves to it (about 1/(N+1)). When a cell is removed, only that cell's keys move.
+If you choose the hash or the subset option, the algorithm decides what each fleet change costs. In stage 2, every moved key is a cold cache at its new server. If destinations own data, every moved key is a migration. The best any algorithm can do is **minimal disruption**: when a server is added, only the new server's fair share of keys moves to it (about 1/(N+1)). When a server is removed, only that server's keys move.
 
 I measured six algorithms on the same input:
-- 100,000 keys, `user-0` through `user-99999`;
-- 10 cells, `cell-0` through `cell-9`;
-- two changes: add `cell-10`, or remove `cell-3`;
+- 100,000 user IDs, `user-0` through `user-99999`;
+- 10 servers, `server-0` through `server-9`;
+- two changes: add `server-10`, or remove `server-3`;
 - the same hash everywhere: an 8-byte BLAKE2b digest.
 
-For 10 to 11 cells, minimal disruption moves about 9,091 keys when a cell is added and about 10,000 when one is removed. "Busiest/mean" is the busiest cell's key count divided by the average. The [appendix](#appendix-reproduce-the-numbers) has the script.
+For 10 to 11 servers, minimal disruption moves about 9,091 keys when a server is added and about 10,000 when one is removed. "Busiest/mean" is the busiest server's key count divided by the average. The same numbers apply when the destinations are cells. The [appendix](#appendix-reproduce-the-numbers) has the script.
 
 ### `hash % N`: perfect balance, until N changes
 
-`cells[hash(key) % N]` spreads keys almost perfectly: the busiest cell held 1.011 times the mean. Changing N, however, moves almost every key:
-- **Adding cell 11:** 90,876 of 100,000 keys moved.
-- **Removing one cell:** 90,087 moved.
+`servers[hash(key) % N]` spreads keys almost perfectly: the busiest server held 1.011 times the mean. Changing N, however, moves almost every key:
+- **Adding server 11:** 90,876 of 100,000 keys moved.
+- **Removing one server:** 90,087 moved.
 
-A key keeps its cell only when `hash % 10` equals `hash % 11`, which happens for 1 in 11 hash values. That leaves 90.9% of keys to move, which matches the measurement. Use `% N` only where N never changes, such as a fixed number of buckets (see [Directory size](#directory-size-hash-into-fixed-buckets-then-place-the-buckets)).
+A key keeps its server only when `hash % 10` equals `hash % 11`, which happens for 1 in 11 hash values. That leaves 90.9% of keys to move, which matches the measurement. Use `% N` only where N never changes, such as a fixed number of buckets (see [Directory size](#directory-size-hash-into-fixed-buckets-then-place-the-buckets)).
 
-### Ring hash: minimal movement, if each cell gets enough points
+### Ring hash: minimal movement, if each server gets enough points
 
-Ring hashing (Karger et al., 1997) places each cell at several points on a circle of hash values, and a key belongs to the first cell point clockwise from the key's hash:
+Ring hashing (Karger et al., 1997) places each server at several points on a circle of hash values, and a key belongs to the first server point clockwise from the key's hash:
 
 ```python
-points = sorted((h(f"{cell}#{i}"), cell) for cell in cells for i in range(points_per_cell))
+points = sorted((h(f"{server}#{i}"), server) for server in servers for i in range(points_per_server))
 def ring_lookup(key):
     i = bisect.bisect([p for p, _ in points], h(key))   # first point clockwise
     return points[i % len(points)][1]
 ```
 
-A new cell takes arcs only from its neighbors, so no key ever moves between two cells that both still exist (0 such moves in the experiment). How many points each cell gets decides how even the arcs are:
-- **One point per cell:** the arcs are wildly uneven. The busiest cell held **3.59 times** the mean. Removing `cell-3` moved only 208 keys, because its single point happened to own 0.2% of the circle.
-- **100 points per cell:** the busiest cell held **1.17 times** the mean, still 17% above average. Removing `cell-3` moved 11,688 keys, because it owned more than its tenth. Adding `cell-10` moved only 7,782 keys, fewer than its fair share of 9,091, because its points happened to cover only 7.8% of the circle. The same unevenness that limits balance also makes each fleet change's churn hard to predict.
+A new server takes arcs only from its neighbors, so no key ever moves between two servers that both still exist (0 such moves in the experiment). How many points each server gets decides how even the arcs are:
+- **One point per server:** the arcs are wildly uneven. The busiest server held **2.46 times** the mean. Removing `server-3` moved 24,597 keys, because its single point happened to own almost a quarter of the circle.
+- **100 points per server:** the busiest server held **1.21 times** the mean, still 21% above average. Adding `server-10` moved 10,890 keys, more than its fair share of 9,091, because its points happened to cover 10.9% of the circle. Removing `server-3` moved 9,546. The same unevenness that limits balance also makes each fleet change's churn hard to predict.
 
-The points cost memory (cells × points), and a lookup is a binary search over them. To weight a cell, give it more points. Envoy implements this algorithm as `RING_HASH` ([Envoy load balancers][envoy-lb]).
+The points cost memory (servers × points), and a lookup is a binary search over them. To weight a server, give it more points. Envoy implements this algorithm as `RING_HASH` ([Envoy load balancers][envoy-lb]).
 
-### Rendezvous hashing: every cell bids, the highest score wins
+### Rendezvous hashing: every server bids, the highest score wins
 
-Rendezvous hashing is also called highest random weight (HRW) hashing (Thaler and Ravishankar, 1996). The gateway scores every cell with a hash of the key and the cell's name, then picks the highest score:
+Rendezvous hashing is also called highest random weight (HRW) hashing (Thaler and Ravishankar, 1996). The gateway scores every server with a hash of the key and the server's name, then picks the highest score:
 
 ```python
-def rendezvous(key, cells):
-    return max(cells, key=lambda cell: h(f"{key}:{cell}"))
+def rendezvous(key, servers):
+    return max(servers, key=lambda server: h(f"{key}:{server}"))
 ```
 
-Here are the real scores (the hash divided by 2^64) for two workspaces when `cell-c` joins `cell-a` and `cell-b`:
+Here are the real scores (the hash divided by 2^64) for Ana (`user-42`) and another user when `server-c` joins `server-a` and `server-b`:
 
-| Workspace | `cell-a` | `cell-b` | New `cell-c` | Route before → after |
+| User | `server-a` | `server-b` | New `server-c` | Route before → after |
 |---|---:|---:|---:|---|
-| `t42` | 0.829 | 0.694 | 0.106 | `cell-a` → `cell-a` |
-| `t99` | 0.937 | 0.159 | 0.941 | `cell-a` → `cell-c` |
+| `user-42` | 0.829 | 0.505 | 0.036 | `server-a` → `server-a` |
+| `user-57` | 0.430 | 0.685 | 0.820 | `server-b` → `server-c` |
 
-Adding `cell-c` adds one new score per workspace, and the existing scores don't change. A workspace moves only if the new cell outbids its current winner. `t99` moves because 0.941 beats 0.937, and `t42` stays. No workspace can move from `cell-a` to `cell-b`. With equal weights, the new cell wins for about 1/(N+1) of keys. In the experiment, it won 9,054 of 100,000 keys against an expected 9,091.
+Adding `server-c` adds one new score per user, and the existing scores don't change. A user moves only if the new server outbids their current winner. `user-57` moves because 0.820 beats 0.685, and Ana stays, so her cache stays warm. No user can move from `server-a` to `server-b`. With equal weights, the new server wins for about 1/(N+1) of keys. In the experiment, it won 9,040 of 100,000 keys against an expected 9,091.
 
 In the experiment, rendezvous hashing behaved like this:
-- **Disruption:** minimal, with 0 keys moved between surviving cells.
-- **Balance:** the busiest cell held 1.019 times the mean, with no points to tune.
-- **Cost:** no stored state, but one hash per cell on every lookup. That's cheap for tens of cells, and it can be cached per key when there are thousands *(inference)*.
+- **Disruption:** minimal, with 0 keys moved between surviving servers.
+- **Balance:** the busiest server held 1.024 times the mean, with no points to tune.
+- **Cost:** no stored state, but one hash per server on every lookup. That's cheap for tens of servers, and it can be cached per key when there are thousands *(inference)*.
 
 The same scores give you two more features:
-- **Top-k subsets:** keep the *k* highest scores instead of one. Going from 10 to 11 cells changed 27,182 of the 100,000 top-3 subsets (expected 3/11, or 27.3%), and every changed subset lost exactly one member. This is the subset option's algorithm, and it has the same stability property Mimir documents.
-- **Weights:** score each cell as `-weight / ln(hash / 2^64)`. With `cell-0` at weight 2 and the others at 1, `cell-0` received 17.8% of the keys against a target of 2/11 (18.2%).
+- **Top-k subsets:** keep the *k* highest scores instead of one. Going from 10 to 11 servers changed 27,346 of the 100,000 top-3 subsets (expected 3/11, or 27.3%), and every changed subset lost exactly one member. This is the subset option's algorithm, and it has the same stability property Mimir documents.
+- **Weights:** score each server as `-weight / ln(hash / 2^64)`. With `server-0` at weight 2 and the others at 1, `server-0` received 18.2% of the keys, matching its target of 2/11.
 
 RFC 2991 compares methods for spreading traffic over multiple next hops and concludes that "the use of HRW is recommended over the other methods mentioned herein" ([RFC 2991][rfc2991]).
 
@@ -217,20 +224,20 @@ def jump(key_hash, num_buckets):
     return b
 ```
 
-The busiest bucket held 1.018 times the mean, and growing from 10 to 11 buckets moved 8,911 keys. The catch is in the output. It's a bucket *number* from 0 to N-1, not a server name. You can add or remove only the highest-numbered bucket. Removing bucket 9 moved 10,175 keys, as expected, but jump hash has no way to express removing `cell-3`. Instead you keep bucket 3 and point it at a replacement server. That makes jump hash a good fit for numbered shards whose replicas are replaced underneath them. It's a poor fit for a list of servers that fail in arbitrary order.
+The busiest bucket held 1.018 times the mean, and growing from 10 to 11 buckets moved 8,911 keys. The catch is in the output. It's a bucket *number* from 0 to N-1, not a server name. You can add or remove only the highest-numbered bucket. Removing bucket 9 moved 10,175 keys, as expected, but jump hash has no way to express removing `server-3`. Instead you keep bucket 3 and point it at a replacement server. That makes jump hash a good fit for numbered shards whose replicas are replaced underneath them. It's a poor fit for a list of servers that fail in arbitrary order.
 
 ### Maglev: constant-time lookup, a little extra churn
 
-Maglev comes from Google's software network load balancer (Eisenbud et al., NSDI 2016). Each cell fills slots in a fixed-size lookup table (65,537 slots here) in its own pseudo-random order, so a lookup is a single array read: `table[hash(key) % 65537]`. Envoy reports "approximately 10x and 5x" faster table build and host selection than ring hash with a 256K-entry ring ([Envoy load balancers][envoy-lb]).
+Maglev comes from Google's software network load balancer (Eisenbud et al., NSDI 2016). Each server fills slots in a fixed-size lookup table (65,537 slots here) in its own pseudo-random order, so a lookup is a single array read: `table[hash(key) % 65537]`. Envoy reports "approximately 10x and 5x" faster table build and host selection than ring hash with a 256K-entry ring ([Envoy load balancers][envoy-lb]).
 
-In exchange, Maglev isn't minimal. A fleet change also reshuffles some keys between surviving cells:
+In exchange, Maglev isn't minimal. A fleet change also reshuffles some keys between surviving servers:
 
-| Cells | Keys moved on add | Moves between surviving cells |
+| Servers | Keys moved on add | Moves between surviving servers |
 |---:|---:|---:|
-| 10 | 9,256 | 242 |
-| 100 | 1,554 | 581 |
+| 10 | 9,307 | 238 |
+| 100 | 1,740 | 696 |
 
-At 100 cells, Maglev moved about 1.5 times the minimum of 1,011. Envoy's own simulations show "approximately double the keys will move" compared with ring hash. Balance was 1.018 times the mean. Maglev fits per-request selection over many endpoints inside a proxy, where lookup speed matters more than a few extra cache misses.
+At 100 servers, 696 of Maglev's 1,740 moves were unnecessary, and rendezvous hashing moved 954 keys in all. Envoy's own simulations show "approximately double the keys will move" compared with ring hash. Balance was 1.015 times the mean. Maglev fits per-request selection over many endpoints inside a proxy, where lookup speed matters more than a few extra cache misses.
 
 ### Bounded load: cap each destination's share of traffic
 
@@ -238,14 +245,14 @@ Every algorithm above balances *keys*. Bounded-load consistent hashing (Mirrokni
 
 ### The algorithms side by side
 
-| Algorithm | Keys moved, adding cell 11 | Keys moved, removing `cell-3` | Moves between surviving cells (add, 100 cells) | Busiest/mean | Lookup state | Can remove any cell |
+| Algorithm | Keys moved, adding server 11 | Keys moved, removing `server-3` | Moves between surviving servers (add, 100 servers) | Busiest/mean | Lookup state | Can remove any server |
 |---|---:|---:|---:|---:|---|---|
 | `hash % N` | 90,876 | 90,087 | most keys | 1.011 | None | Yes, but nearly every key moves |
-| Ring, 1 point per cell | 8,068 | 208 | 0 by construction | 3.593 | N points | Yes |
-| Ring, 100 points per cell | 7,782 | 11,688 | 0 | 1.169 | 100 × N points | Yes |
-| Rendezvous | 9,054 | 10,021 | 0 | 1.019 | None (N hashes per lookup) | Yes |
+| Ring, 1 point per server | 11,666 | 24,597 | 0 by construction | 2.460 | N points | Yes |
+| Ring, 100 points per server | 10,890 | 9,546 | 0 | 1.213 | 100 × N points | Yes |
+| Rendezvous | 9,040 | 10,015 | 0 | 1.024 | None (N hashes per lookup) | Yes |
 | Jump | 8,911 | Only the last bucket (10,175) | 0 by construction | 1.018 | None | No |
-| Maglev, 65,537 slots | 9,256 | 10,118 | 581 | 1.018 | 65,537-slot table | Yes |
+| Maglev, 65,537 slots | 9,307 | 10,296 | 696 | 1.015 | 65,537-slot table | Yes |
 
 All six counts are counts of keys, not of traffic, and the next section shows why that difference matters.
 
@@ -256,25 +263,26 @@ The options and algorithms differ along six axes. These are the things to argue 
 ### Churn: a moved key costs a cold cache or a migration
 
 What a moved key costs depends on what the destination holds:
-- **A cache.** A moved key costs one cold read. After 10 to 11 cells under rendezvous hashing, about 9% of workspaces miss on their next request, and the backing store absorbs that surge. Under `% N`, 91% miss, which is nearly a cold restart of the whole tier.
+- **A session in memory.** A moved key is a logged-out user. Under sticky sessions, keys move only when their server dies or drains, so a deploy that replaces every server logs out every user who has an in-memory session.
+- **A cache.** A moved key costs one cold read. After 10 to 11 servers under rendezvous hashing, about 9% of users miss on their next request, and the backing store absorbs that surge. Under `% N`, 91% miss, which is nearly a cold restart of the whole tier.
 - **Data the destination owns.** Every moved key is a migration (see [moving a workspace](#moving-a-workspace-without-two-writers)). With hash-based placement, membership decides *when* those migrations start. If one of 10 cells drops out of the membership list, for example after failing health checks, about a tenth of all workspaces change owner at once, and each one needs a migration *(inference)*. That's the strongest argument for a directory whenever placement means ownership.
 
 ### Balance: equal key counts don't mean equal traffic
 
-In the experiment, I gave each of the 100,000 tenants a Zipf(s=1) request rate and placed them on 10 cells with rendezvous hashing. The skew is an assumption, so measure your own from traffic logs.
+In the experiment, I gave each of the 100,000 keys a Zipf(s=1) request rate and placed them on 10 servers with rendezvous hashing. The skew is an assumption, so measure your own from traffic logs.
 
-| Placement | Busiest tenant's share of all traffic | Keys per cell, busiest/mean | Traffic per cell, busiest/mean | Traffic per cell, quietest/mean |
+| Placement | Busiest key's share of all traffic | Keys per server, busiest/mean | Traffic per server, busiest/mean | Traffic per server, quietest/mean |
 |---|---:|---:|---:|---:|
-| Rendezvous | 8.3% | 1.019 | 2.187 | 0.709 |
+| Rendezvous | 8.3% | 1.024 | 1.738 | 0.616 |
 | Rendezvous with bounded load, cap 1.25 × mean | 8.3% | n/a | 1.250 | n/a |
 
-The key counts are almost perfectly even, yet the busiest cell carries more than twice the average traffic, and the quietest carries 71% of it. A dashboard of tenants per cell would look healthy. The signals to watch are per-cell saturation, p99 latency, and the traffic share of the busiest tenants.
+The key counts are almost perfectly even, yet the busiest server carries 1.74 times the average traffic, and the quietest carries 62% of it. A dashboard of keys per server would look healthy. The signals to watch are per-server saturation, p99 latency, and the traffic share of the busiest keys.
 
-Bounded load brought the busiest cell to its cap of 1.25. To get there, it moved 6.1% of tenants, carrying 13.2% of the traffic, off their first-choice cell. That traffic gives up its cache affinity. Bounded load also assumes that any cell can serve any tenant, so it's not an option for hard affinity.
+Bounded load brought the busiest server to its cap of 1.25. To get there, it moved 7.3% of keys, carrying 13.3% of the traffic, off their first-choice server. That traffic gives up its cache affinity. Bounded load also assumes that any server can serve any key, so it's not an option for hard affinity.
 
-Some tenants don't fit in any cell. Suppose each server in a cell sustains 2,000 requests per second for this request mix. Three servers give the cell 6,000 requests per second. A tenant that sends 8,000 requests per second fits nowhere, and balancing can't fix it. The options are:
+Some keys don't fit on any one destination. Suppose a server sustains 2,000 requests per second for this request mix. A key that sends 3,000 requests per second, such as a large tenant or an API client, fits on no server, and balancing can't fix it. The options are:
 - a larger subset;
-- a dedicated cell;
+- dedicated capacity;
 - a finer routing key, such as document ID;
 - admission control.
 
@@ -285,14 +293,14 @@ Meta's Shard Manager takes the larger-subset route for hot shards: it balances "
 How many servers a tenant can reach sets the blast radius of a bad tenant:
 - **One destination per tenant:** a poison request takes down one server, along with every other tenant on it.
 - **The whole fleet:** the poison can spread to every server, which is Mimir's query of death.
-- **Top-3 subsets over 10 cells:** there are 120 possible subsets. In the experiment, 70.7% of tenants shared at least one cell with tenant `user-0`, but only 0.80% shared all three. If `user-0` takes down its three cells, most tenants lose one of their three cells, and fewer than 1% lose all three. A partly overlapping tenant degrades rather than fails, provided the rest of its subset has headroom *(inference)*.
+- **Top-3 subsets over 10 servers:** there are 120 possible subsets. In the experiment, 70.7% of keys shared at least one server with `user-0`, but only 0.82% shared all three. If `user-0` takes down its three servers, most keys lose one of their three servers, and fewer than 1% lose all three. A partly overlapping tenant degrades rather than fails, provided the rest of its subset has headroom *(inference)*.
 
 ### Agreement: every gateway must see the same membership
 
-A hash is deterministic only over identical input. Suppose gateway A sees 10 healthy cells and gateway B has just marked `cell-3` unhealthy. For about a tenth of workspaces, the two gateways pick different cells (the remove column above). For a cache, that's a few extra misses. For an owner, it's two writers.
+A hash is deterministic only over identical input. Suppose gateway A sees 10 healthy servers and gateway B has just marked `server-3` unhealthy. For about a tenth of keys, the two gateways pick different servers (the remove column above). For a cache, that's a few extra misses. For an owner, it's two writers.
 
 Two rules keep gateways in agreement:
-- **Hash over agreed membership.** Take the cell list from a control plane, not from each gateway's own health checks. Apply fast health checks *inside* the chosen cell or subset, so a brief failure removes a server from service without moving the tenant to another cell.
+- **Hash over agreed membership.** Take the server or cell list from a control plane, not from each gateway's own health checks. When the destination is a cell or a subset, apply fast health checks *inside* it, so a brief failure removes a server from service without moving the key elsewhere.
 - **Version the membership list and the directory.** Then any gateway can tell whether its copy is current.
 
 ### Ownership: a hash picks a destination; it doesn't move data or stop the old owner
@@ -375,16 +383,16 @@ AWS's cell partitioning guide lists this method as "Naïve modulo mapping or fix
 
 | Event | What to design and verify |
 |---|---|
-| A web server restarts, or a rollout starts | Stop sending new requests to the draining server, give in-flight requests a grace period, and serve new requests from healthy servers in the same cell. Test long-lived connections, such as WebSockets, as well as ordinary requests: an established connection stays on its server, and a reconnect routes from scratch. |
-| A tenant becomes hot | Watch per-cell traffic, queue time, saturation and p99 latency, not keys per cell. Choose bounded load (soft affinity only), a larger subset, a dedicated cell or a finer key. |
+| A web server restarts, or a rollout starts | Stop sending new requests to the draining server, give in-flight requests a grace period, and serve new requests from healthy servers (in the same cell, at stage 3). With in-memory sessions, the server's users lose their sessions unless they live in a shared store. Test long-lived connections, such as WebSockets, as well as ordinary requests: an established connection stays on its server, and a reconnect routes from scratch. |
+| A key becomes hot | Watch per-server and per-cell traffic, queue time, saturation and p99 latency, not keys per server. Choose bounded load (soft affinity only), a larger subset, dedicated capacity or a finer key. |
 | Gateways hold different directory versions | Publish versioned updates and track how old each gateway's copy is. A gateway can keep serving routes it has already resolved during a directory outage, because the store still enforces ownership. A gateway that lacks a placement should return a retryable error rather than guess. |
 | A whole cell is down | Rebuildable state can fail over to another cell that can read the source data, so budget for the surge of cold caches. Authoritative state follows the store's own failover policy. If ownership or freshness can't be established, pause writes for the affected tenants. Other cells keep serving theirs. |
 | A tenant moves between cells | Follow the move protocol above: the store fences the old generation, and gateways refresh and retry. |
 
 Five signals cover these events:
-- same-cell routing rate across requests;
-- unexpected remaps, broken down by reason;
-- per-cell p99 latency and saturation;
+- same-destination routing rate across requests;
+- unexpected remaps and lost sessions, broken down by reason;
+- per-server and per-cell p99 latency and saturation;
 - directory cache misses and update lag;
 - stale-generation rejections.
 
@@ -392,23 +400,25 @@ Put the cell ID and generation in sampled traces, so you can follow one request 
 
 ## When to choose what
 
-Back to the opening question: what breaks when a request for `t42` lands on the wrong server? Find your answer in the first column.
+Back to the opening question: what breaks when one of Ana's requests lands on the wrong server? Find your answer in the first column.
 
 | If a misrouted request… | Affinity | Choose | Why not something simpler |
 |---|---|---|---|
 | …costs only a session lookup | None | A shared session store or signed token, with least-request balancing | Nothing simpler exists |
-| …loses state held in one server's memory, and you can't move that state yet | Soft, per browser | A load-balancer cookie pinned to a server, as a temporary retrofit | Plan to move the state out. The cookie doesn't follow a user to a new device and doesn't survive the server's death |
+| …loses a session held in one server's memory | Soft, per browser | Sticky sessions: a load-balancer cookie pinned to the server | A shared store is simpler to operate, but only once the session is out of server memory. Until then, accept that a server's death or redeploy logs its users out |
 | …must reach the same canary or cohort for one browser | Soft, per browser | A load-balancer cookie pinned to a pool (ALB weighted target groups) | No identity is involved. Note there's no automatic failover between weighted groups |
-| …costs a cold cache | Soft, per key | A hash of the owning entity's ID, plus bounded load | A directory adds a control plane that misroutes don't justify |
+| …costs a cold cache | Soft, per key | A hash of the owning entity's ID (the user ID, for per-user data), plus bounded load | A session cookie doesn't follow the user to a new device. A directory adds a control plane that misroutes don't justify |
 | …lets one tenant's bad traffic hurt others | Soft, per key, to a subset | Shuffle sharding with top-k rendezvous | A single winner caps the tenant at one server. The whole fleet maximizes the blast radius |
 | …creates a second writer or a lost update | Hard, per key | A directory of home cells, with generations, fencing at the store, and a move protocol | A hash reassigns owners when membership changes, without moving data or fencing the old owner |
 | …creates a second writer, and you have millions of keys | Hard, per bucket | Hash into fixed buckets, plus a bucket-to-cell directory and a placement controller | A per-key directory is large. Per-key hashing moves keys you didn't choose |
 
-**Figure 2. The first question is what a misroute breaks. Only a broken cache leads to hashing, and only a second writer leads to a directory.**
+**Figure 2. The first question is what a misroute breaks. A lost in-memory session leads to sticky sessions, a cold cache to hashing, and a second writer to a directory.**
 
 ```mermaid
 flowchart TD
   Q{What breaks if a request lands on the wrong server?}
+  Q -->|A session held in one server's memory| C[Sticky sessions: load-balancer cookie]
+  C -.->|Move the session out of memory| N
   Q -->|Nothing beyond a session lookup| N[Share the state. No stickiness]
   Q -->|A cold cache| H[Hash the routing key]
   Q -->|A noisy tenant hurts others| S[Top-k subsets: shuffle sharding]
@@ -421,34 +431,36 @@ flowchart TD
 
 | Where the hash runs | Choose | Because (from the experiment and sources) |
 |---|---|---|
-| Choosing among tens of cells, or a top-k subset | Rendezvous | Minimal disruption, 1.019 balance with nothing to tune, top-k and weights from the same scores |
-| Per-request choice among hundreds or thousands of endpoints in a proxy | Ring with about 100+ points per endpoint, or Maglev | Ring is minimal but needs many points (1.17 at 100 per cell). Maglev looks up faster but moves about 1.5 to 2 times the minimum |
+| Choosing among tens of servers or cells, or a top-k subset | Rendezvous | Minimal disruption, 1.024 balance with nothing to tune, top-k and weights from the same scores |
+| Per-request choice among hundreds or thousands of endpoints in a proxy | Ring with 100 or more points per endpoint, or Maglev | Ring is minimal but needs many points (1.21 at 100 per server). Maglev looks up faster but moves extra keys (696 of 1,740 moves were unnecessary at 100 servers) |
 | Numbered shards whose replicas are replaced underneath | Jump | No state and 1.018 balance. Only the last bucket can be removed |
 | A fixed number of buckets that never changes | `hash % N` | Best balance (1.011). It moves 91% of keys if N ever changes |
 
 ### What would make you switch
 
-- **From shared state to a hash:** fetching a workspace's state on every request starts to dominate latency or load on the store.
+- **From sticky sessions to shared state:** deploys and server failures log out too many users, or new servers sit idle because existing sessions stay pinned to old ones.
+- **From shared state to a hash:** fetching a user's state on every request starts to dominate latency or load on the store.
 - **From a hash to a directory:** a misroute starts to cause wrong results, not just slow ones. This happens when you add a single-writer, in-memory document model, for example. It also happens when you need to move one specific tenant: a hot tenant, a noisy neighbor, or a data-residency requirement.
 - **From a per-key directory to buckets:** the directory's size or its update rate becomes the problem.
 - **From buckets back to a hash:** ownership no longer needs to be exclusive, and a cold cache becomes the worst outcome of a misroute.
 
 > **Using this in a design interview**
 > - Before you say "consistent hashing," ask: what breaks if this request lands on another server? The answer picks the design.
-> - Route on the entity that owns the state, such as the workspace ID, derived after authentication. Don't route on the session.
-> - Know the numbers. `% N` moves about N/(N+1) of keys when a node is added (91% for 10 to 11 cells). Minimal-disruption schemes move about 1/(N+1) (9%). A ring needs about 100 points per node to get within 17% of even balance.
-> - Name the hash for the layer: rendezvous for tens of cells and top-k subsets, ring or Maglev inside a proxy, jump for numbered shards.
-> - Even key counts don't mean even load. In a skewed workload, the busiest cell carried 2.2 times the mean traffic. Bounded load fixes that only when any destination can serve the request.
+> - Start with the common case. Sticky sessions pin a browser to the server that holds its session, using a load-balancer cookie. Then name the costs: a server's death or redeploy logs its users out, and new servers get only new sessions. Offer a shared session store as the way out.
+> - Route on the key of the state the server holds: the session for session state, the user ID for a per-user cache, the workspace ID for shared state.
+> - Know the numbers. `% N` moves about N/(N+1) of keys when a node is added (91% for 10 to 11 servers). Minimal-disruption schemes move about 1/(N+1) (9%). A ring needs many points per node: even at 100, the busiest node was 21% above the mean.
+> - Name the hash for the layer: rendezvous for tens of servers or cells and top-k subsets, ring or Maglev inside a proxy, jump for numbered shards.
+> - Even key counts don't mean even load. In a skewed workload, the busiest server carried 1.7 times the mean traffic. Bounded load fixes that only when any destination can serve the request.
 > - If affinity means write ownership, you need a directory, a generation checked at the store, and a move protocol. A hash alone can create two owners.
 
 ## Appendix: reproduce the numbers
 
-The script needs Python 3.9 or later and nothing outside the standard library. Save it as `sticky_routing_experiment.py` and run `python3 sticky_routing_experiment.py`. It took about 17 seconds on a laptop, and Python 3.9.6 and 3.14.4 printed identical output. The results are deterministic, so you should see exactly the numbers below.
+The script needs Python 3.9 or later and nothing outside the standard library. Save it as `sticky_routing_experiment.py` and run `python3 sticky_routing_experiment.py`. It took about 16 seconds on a laptop, and Python 3.9.6 and 3.14.4 printed identical output. The results are deterministic, so you should see exactly the numbers below.
 
 ```python
 """Key movement and balance for sticky-routing placement schemes.
 
-100,000 routing keys "user-0".."user-99999" are placed on destinations "cell-0".."cell-N".
+100,000 routing keys "user-0".."user-99999" are placed on servers "server-0".."server-N".
 Every hash is an 8-byte BLAKE2b digest (digest_size=8) read as an unsigned big-endian integer.
 No requests are sent: this measures where keys map, not latency or data copied.
 """
@@ -466,8 +478,8 @@ KEYS = [f"user-{i}" for i in range(100_000)]
 KH = {k: h(k) for k in KEYS}
 
 
-def cells(n):
-    return [f"cell-{j}" for j in range(n)]
+def servers(n):
+    return [f"server-{j}" for j in range(n)]
 
 
 def mod_n(cs):
@@ -495,7 +507,7 @@ def jump(n):  # Lamping & Veach (2014); buckets are numbered 0..n-1
             b = j
             key = (key * 2862933555777941757 + 1) % 2**64
             j = int((b + 1) * ((1 << 31) / ((key >> 33) + 1)))
-        return f"cell-{b}"
+        return f"server-{b}"
     return place
 
 
@@ -527,25 +539,25 @@ def peak(a, n):  # busiest destination's key count / mean key count
     return max(Counter(a.values()).values()) / (len(KEYS) / n)
 
 
-print("1. Grow 10 -> 11 cells, shrink 10 -> 9 by removing cell-3")
+print("1. Grow 10 -> 11 servers, shrink 10 -> 9 by removing server-3")
 print(f"{'scheme':26}{'moved on add':>13}{'moved on remove':>17}{'busiest/mean':>14}")
-ten, eleven, nine = cells(10), cells(11), [c for c in cells(10) if c != "cell-3"]
-for name, mk in [("hash % N", mod_n), ("ring, 1 point per cell", lambda cs: ring(cs, 1)),
-                 ("ring, 100 points per cell", lambda cs: ring(cs, 100)),
+ten, eleven, nine = servers(10), servers(11), [s for s in servers(10) if s != "server-3"]
+for name, mk in [("hash % N", mod_n), ("ring, 1 point per server", lambda cs: ring(cs, 1)),
+                 ("ring, 100 points per server", lambda cs: ring(cs, 100)),
                  ("rendezvous", rendezvous), ("maglev, 65,537 slots", maglev)]:
     a = place(mk(ten))
     print(f"{name:26}{moved(a, place(mk(eleven))):>13,}{moved(a, place(mk(nine))):>17,}{peak(a, 10):>14.3f}")
 j10 = place(jump(10))
-print(f"{'jump':26}{moved(j10, place(jump(11))):>13,}{'last cell only':>17}{peak(j10, 10):>14.3f}")
-print(f"{'jump, remove cell-9':26}{'':>13}{moved(j10, place(jump(9))):>17,}")
+print(f"{'jump':26}{moved(j10, place(jump(11))):>13,}{'last server only':>17}{peak(j10, 10):>14.3f}")
+print(f"{'jump, remove server-9':26}{'':>13}{moved(j10, place(jump(9))):>17,}")
 
-print("\n2. Keys moved between two cells that both still exist (0 = minimal disruption)")
+print("\n2. Keys moved between two servers that both still exist (0 = minimal disruption)")
 for n in (10, 100):
-    base, grown, shrunk = cells(n), cells(n + 1), [c for c in cells(n) if c != "cell-3"]
+    base, grown, shrunk = servers(n), servers(n + 1), [s for s in servers(n) if s != "server-3"]
     for name, mk in [("ring, 100 points", lambda cs: ring(cs, 100)), ("rendezvous", rendezvous), ("maglev", maglev)]:
         a, b, r = place(mk(base)), place(mk(grown)), place(mk(shrunk))
-        extra_add = sum(a[k] != b[k] and b[k] != f"cell-{n}" for k in KEYS)
-        extra_rem = sum(a[k] != r[k] and a[k] != "cell-3" for k in KEYS)
+        extra_add = sum(a[k] != b[k] and b[k] != f"server-{n}" for k in KEYS)
+        extra_rem = sum(a[k] != r[k] and a[k] != "server-3" for k in KEYS)
         print(f"N={n:<4}{name:18} add: moved {moved(a, b):>6,}, extra {extra_add:>4}   "
               f"remove: moved {moved(a, r):>6,}, extra {extra_rem:>4}")
 
@@ -555,11 +567,11 @@ changed = [k for k in KEYS if s10[k] != s11[k]]
 print(f"subsets changed 10 -> 11: {len(changed):,}; each lost exactly one member: "
       f"{all(len(s10[k] & s11[k]) == 2 for k in changed)}")
 noisy = s10["user-0"]
-print(f"tenants sharing >=1 cell with user-0: {sum(bool(s10[k] & noisy) for k in KEYS[1:]) / 99_999:.1%}; "
+print(f"users sharing >=1 server with user-0: {sum(bool(s10[k] & noisy) for k in KEYS[1:]) / 99_999:.1%}; "
       f"sharing all 3: {sum(s10[k] == noisy for k in KEYS[1:]) / 99_999:.2%} "
       f"(possible subsets: {comb(10, 3)})")
 
-print("\n4. Skewed traffic: Zipf(s=1) request rates, rendezvous over 10 cells")
+print("\n4. Skewed traffic: Zipf(s=1) request rates, rendezvous over 10 servers")
 rate = {k: 1 / (rank + 1) for rank, k in enumerate(sorted(KEYS, key=KH.get))}
 total, prefs = sum(rate.values()), {}
 for k in KEYS:
@@ -568,9 +580,9 @@ load, count = Counter(), Counter()
 for k in KEYS:
     load[prefs[k][0]] += rate[k]
     count[prefs[k][0]] += 1
-print(f"busiest tenant: {max(rate.values()) / total:.1%} of all traffic")
-print(f"keys per cell, busiest/mean: {max(count.values()) / 10_000:.3f}; "
-      f"traffic per cell, busiest/mean: {max(load.values()) / (total / 10):.3f}, "
+print(f"busiest user: {max(rate.values()) / total:.1%} of all traffic")
+print(f"keys per server, busiest/mean: {max(count.values()) / 10_000:.3f}; "
+      f"traffic per server, busiest/mean: {max(load.values()) / (total / 10):.3f}, "
       f"quietest/mean: {min(load.values()) / (total / 10):.3f}")
 cap, bounded, off_keys, off_traffic = 1.25 * total / 10, Counter(), 0, 0.0
 for k in sorted(KEYS, key=lambda k: h(k + "|arrival")):
@@ -580,55 +592,55 @@ for k in sorted(KEYS, key=lambda k: h(k + "|arrival")):
             off_keys, off_traffic = off_keys + (i > 0), off_traffic + (rate[k] if i else 0)
             break
 print(f"bounded load, cap 1.25x mean: traffic busiest/mean {max(bounded.values()) / (total / 10):.3f}; "
-      f"tenants off first choice {off_keys / len(KEYS):.1%}; traffic off first choice {off_traffic / total:.1%}")
+      f"users off first choice {off_keys / len(KEYS):.1%}; traffic off first choice {off_traffic / total:.1%}")
 
-print("\n5. Weighted rendezvous: score = -weight / ln(hash / 2^64); cell-0 has weight 2, the rest 1")
-weight = {c: 2.0 if c == "cell-0" else 1.0 for c in ten}
+print("\n5. Weighted rendezvous: score = -weight / ln(hash / 2^64); server-0 has weight 2, the rest 1")
+weight = {s: 2.0 if s == "server-0" else 1.0 for s in ten}
 share = Counter(max(ten, key=lambda c: -weight[c] / log((h(f"{k}:{c}") + 1) / 2**64)) for k in KEYS)
-print(f"cell-0 share: {share['cell-0'] / len(KEYS):.1%} (target 2/11 = {2 / 11:.1%}); "
-      f"cell-1 share: {share['cell-1'] / len(KEYS):.1%} (target 1/11 = {1 / 11:.1%})")
+print(f"server-0 share: {share['server-0'] / len(KEYS):.1%} (target 2/11 = {2 / 11:.1%}); "
+      f"server-1 share: {share['server-1'] / len(KEYS):.1%} (target 1/11 = {1 / 11:.1%})")
 
 print("\n6. Rendezvous scores (hash / 2^64) for the worked example")
-for w in ("t42", "t99"):
-    print(w, "  ".join(f"{c}={h(f'{w}:{c}') / 2**64:.3f}" for c in ("cell-a", "cell-b", "cell-c")))
+for u in ("user-42", "user-57"):
+    print(u, "  ".join(f"{s}={h(f'{u}:{s}') / 2**64:.3f}" for s in ("server-a", "server-b", "server-c")))
 ```
 
 The full output:
 
 ```text
-1. Grow 10 -> 11 cells, shrink 10 -> 9 by removing cell-3
+1. Grow 10 -> 11 servers, shrink 10 -> 9 by removing server-3
 scheme                     moved on add  moved on remove  busiest/mean
 hash % N                         90,876           90,087         1.011
-ring, 1 point per cell            8,068              208         3.593
-ring, 100 points per cell         7,782           11,688         1.169
-rendezvous                        9,054           10,021         1.019
-maglev, 65,537 slots              9,256           10,118         1.018
-jump                              8,911   last cell only         1.018
-jump, remove cell-9                               10,175
+ring, 1 point per server         11,666           24,597         2.460
+ring, 100 points per server       10,890            9,546         1.213
+rendezvous                        9,040           10,015         1.024
+maglev, 65,537 slots              9,307           10,296         1.015
+jump                              8,911 last server only         1.018
+jump, remove server-9                             10,175
 
-2. Keys moved between two cells that both still exist (0 = minimal disruption)
-N=10  ring, 100 points   add: moved  7,782, extra    0   remove: moved 11,688, extra    0
-N=10  rendezvous         add: moved  9,054, extra    0   remove: moved 10,021, extra    0
-N=10  maglev             add: moved  9,256, extra  242   remove: moved 10,118, extra  197
-N=100 ring, 100 points   add: moved  1,096, extra    0   remove: moved  1,108, extra    0
-N=100 rendezvous         add: moved  1,011, extra    0   remove: moved  1,008, extra    0
-N=100 maglev             add: moved  1,554, extra  581   remove: moved  1,519, extra  535
+2. Keys moved between two servers that both still exist (0 = minimal disruption)
+N=10  ring, 100 points   add: moved 10,890, extra    0   remove: moved  9,546, extra    0
+N=10  rendezvous         add: moved  9,040, extra    0   remove: moved 10,015, extra    0
+N=10  maglev             add: moved  9,307, extra  238   remove: moved 10,296, extra  252
+N=100 ring, 100 points   add: moved    961, extra    0   remove: moved  1,150, extra    0
+N=100 rendezvous         add: moved    954, extra    0   remove: moved  1,004, extra    0
+N=100 maglev             add: moved  1,740, extra  696   remove: moved  1,579, extra  594
 
 3. Top-3 subsets (shuffle sharding with rendezvous)
-subsets changed 10 -> 11: 27,182; each lost exactly one member: True
-tenants sharing >=1 cell with user-0: 70.7%; sharing all 3: 0.80% (possible subsets: 120)
+subsets changed 10 -> 11: 27,346; each lost exactly one member: True
+users sharing >=1 server with user-0: 70.7%; sharing all 3: 0.82% (possible subsets: 120)
 
-4. Skewed traffic: Zipf(s=1) request rates, rendezvous over 10 cells
-busiest tenant: 8.3% of all traffic
-keys per cell, busiest/mean: 1.019; traffic per cell, busiest/mean: 2.187, quietest/mean: 0.709
-bounded load, cap 1.25x mean: traffic busiest/mean 1.250; tenants off first choice 6.1%; traffic off first choice 13.2%
+4. Skewed traffic: Zipf(s=1) request rates, rendezvous over 10 servers
+busiest user: 8.3% of all traffic
+keys per server, busiest/mean: 1.024; traffic per server, busiest/mean: 1.738, quietest/mean: 0.616
+bounded load, cap 1.25x mean: traffic busiest/mean 1.250; users off first choice 7.3%; traffic off first choice 13.3%
 
-5. Weighted rendezvous: score = -weight / ln(hash / 2^64); cell-0 has weight 2, the rest 1
-cell-0 share: 17.8% (target 2/11 = 18.2%); cell-1 share: 9.0% (target 1/11 = 9.1%)
+5. Weighted rendezvous: score = -weight / ln(hash / 2^64); server-0 has weight 2, the rest 1
+server-0 share: 18.2% (target 2/11 = 18.2%); server-1 share: 9.1% (target 1/11 = 9.1%)
 
 6. Rendezvous scores (hash / 2^64) for the worked example
-t42 cell-a=0.829  cell-b=0.694  cell-c=0.106
-t99 cell-a=0.937  cell-b=0.159  cell-c=0.941
+user-42 server-a=0.829  server-b=0.505  server-c=0.036
+user-57 server-a=0.430  server-b=0.685  server-c=0.820
 ```
 
 What the experiment leaves open:
