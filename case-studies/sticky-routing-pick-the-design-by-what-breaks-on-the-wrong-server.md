@@ -422,29 +422,6 @@ flowchart TD
 - **From a per-key directory to buckets:** the directory's size or its update rate becomes the problem.
 - **From buckets back to a hash:** ownership no longer needs to be exclusive, and a cold cache becomes the worst outcome of a misroute.
 
-### On AWS and Kubernetes
-
-**For browser-scoped pool affinity,** use an ALB listener's weighted forward action. This one splits new browsers 75/25 between two pools and keeps each browser on its pool for one day. Replace `<pool-a-arn>` and `<pool-b-arn>` with your target group ARNs. Leave per-target stickiness off if any server in a pool can serve the request ([ALB listener rules][alb-groups]).
-
-```json
-{
-  "Type": "forward",
-  "ForwardConfig": {
-    "TargetGroups": [
-      {"TargetGroupArn": "<pool-a-arn>", "Weight": 75},
-      {"TargetGroupArn": "<pool-b-arn>", "Weight": 25}
-    ],
-    "TargetGroupStickinessConfig": {"Enabled": true, "DurationSeconds": 86400}
-  }
-}
-```
-
-**For cross-device home cells on EKS,** you need four pieces:
-1. **An HTTP gateway** behind the public load balancer. It resolves the authenticated workspace to a cell through a versioned, in-memory copy of the directory.
-2. **One Kubernetes Service per cell,** whose selector includes the cell label.
-3. **Endpoint discovery.** To make its own least-request choice inside the cell, the gateway reads the cell's ready endpoints through EndpointSlices ([Kubernetes EndpointSlices][slices]). Through a plain ClusterIP Service, the choice is made per connection, so a reused keep-alive connection keeps sending requests to one pod.
-4. **No `sessionAffinity: ClientIP`.** It keys on the network address and defaults to three hours ([Kubernetes virtual IPs][k8s]), which is the wrong identity for a workspace.
-
 > **Using this in a design interview**
 > - Before you say "consistent hashing," ask: what breaks if this request lands on another server? The answer picks the design.
 > - Route on the entity that owns the state, such as the workspace ID, derived after authentication. Don't route on the session.
@@ -675,7 +652,7 @@ What the experiment leaves open:
 - Google Cloud Load Balancing documentation, on request distribution and session affinity. [Docs][gcp]
 - Envoy: [Load balancers][envoy-lb] · [Consistent hashing config][bounded]
 - HAProxy documentation, on stick tables and peers. [Docs][haproxy]
-- Kubernetes: [Virtual IPs and session affinity][k8s] · [EndpointSlices][slices]
+- Kubernetes: [Virtual IPs and session affinity][k8s]
 - MDN, [Set-Cookie][set-cookie]; OWASP, [Session Management Cheat Sheet][session]; IETF, [RFC 9110 §9.2.2, idempotent methods][http]
 
 [cells]: https://docs.aws.amazon.com/wellarchitected/latest/reducing-scope-of-impact-with-cell-based-architecture/what-is-a-cell-based-architecture.html
@@ -690,7 +667,6 @@ What the experiment leaves open:
 [gcp]: https://docs.cloud.google.com/load-balancing/docs/https/request-distribution
 [haproxy]: https://www.haproxy.com/documentation/haproxy-configuration-tutorials/proxying-essentials/custom-rules/stick-tables/
 [k8s]: https://kubernetes.io/docs/reference/networking/virtual-ips/#session-affinity
-[slices]: https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/
 [envoy-lb]: https://www.envoyproxy.io/docs/envoy/latest/intro/arch_overview/upstream/load_balancing/load_balancers.html
 [bounded]: https://www.envoyproxy.io/docs/envoy/latest/api-v3/extensions/load_balancing_policies/common/v3/common.proto
 [mimir]: https://grafana.com/docs/mimir/latest/configure/configure-shuffle-sharding/
