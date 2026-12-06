@@ -5,15 +5,26 @@ date: 2026-12-05
 tags: [routing, consistent hashing, sharding, multi-tenant]
 ---
 
-You open workspace `t42` on your laptop on Monday and on your phone a week later. Between the two visits, the gateways restarted, a deploy replaced every web server, and the fleet grew from 10 cells to 11. You want both visits to reach "the same servers," but that phrase can mean three different requirements: keep you logged in, keep `t42`'s data warm in a server's memory, or make sure only one server ever writes `t42`'s live state. Each needs a different design. The question that separates them is **what breaks when a request lands on the wrong server?**
+**Sticky routing**, also called sticky sessions or session affinity, sends every request that shares a key to the same server or the same group of servers. The key can be a user, a browser session, a tenant or a document. A plain load balancer treats servers as interchangeable and picks any healthy one for each request. Sticky routing gives up part of that freedom on purpose, because one server holds something the others don't.
+
+System designs use it for four reasons:
+- **In-memory sessions.** A web app that keeps sessions in process memory needs each browser to return to the server that created its session. Load-balancer cookies exist for this case.
+- **Cache locality.** A server that already holds a tenant's data answers faster and spares the database a read. Distributed caches route each key to the node that caches it. Consistent hashing was introduced for exactly this, in a 1997 paper on distributed web caching (Karger et al.).
+- **Single ownership.** Some state must have exactly one writer, such as a document that several people edit live, a shard's primary, or a game room. Every request for that state has to reach its owner. Sharded services such as Google's Slicer and Meta's Shard Manager assign each key an owner and route to it, and so do AWS's cell-based architectures.
+- **Tenant isolation.** Confining each tenant to a few servers limits how far a noisy or crashing tenant can spread. Grafana Mimir does this for tenant queries.
+
+Stickiness has costs. Tying keys to servers means a hot key overloads its server, and every failure, deploy or scale-out has to move some keys, along with whatever state came with them. How tightly to tie them depends on the reason, so the question that picks the design is **what breaks when a request lands on the wrong server?**
 
 - **Nothing, after a session lookup.** Don't make routing sticky. Put the session in a shared store and let any server answer.
-- **A cold cache.** Hash the workspace ID so every gateway picks the same destination. Use a hash that moves only the keys it must. Growing from 10 to 11 cells moved 90,876 of 100,000 keys under `hash % N`, and 9,054 under rendezvous hashing.
-- **A second writer.** Stickiness is now a correctness property. Record each workspace's home cell in a directory, and fence the old owner every time you move one. A hash can't do this, because it reassigns owners whenever membership changes, without moving any data.
+- **A cold cache.** Hash the key so every gateway picks the same destination. Use a hash that moves only the keys it must. Growing from 10 to 11 cells moved 90,876 of 100,000 keys under `hash % N`, and 9,054 under rendezvous hashing.
+- **Isolation.** A bad tenant whose requests can reach any server can hurt every other tenant. Give each tenant a small, repeatable subset of servers, which is called shuffle sharding.
+- **A second writer.** Stickiness is now a correctness property. Record each key's home cell in a directory, and fence the old owner every time you move one. A hash can't do this, because it reassigns owners whenever membership changes, without moving any data.
+
+One example runs through the post: workspace `t42` in a multi-tenant document app. You open it on your laptop on Monday and on your phone a week later. In between, the gateways restart, a deploy replaces every web server, and the fleet grows from 10 cells to 11.
 
 **Who this is for.** You know L7 load balancers, cookies and sessions, and sharding by `hash % N`. You've heard of consistent hashing, maybe while preparing for a system design interview, but you haven't designed affinity routing. By the end you should be able to choose a stickiness mechanism from what a misroute would break, predict how many keys each hashing algorithm moves when the fleet changes, and list what exclusive ownership needs beyond routing.
 
-**How to read this post.** It's laid out as a reference: the options, then the hashing algorithms, then the trade-offs between them, then a decision table. One example runs through it, workspace `t42`. Numbers about key movement and balance come from a deterministic experiment on 100,000 synthetic keys. The experiment sends no requests, so it measures where keys map, not latency or bytes copied. Its script and full output are in the [appendix](#appendix-reproduce-the-numbers). Claims about products cite their documentation. Where I reason beyond what a source or the experiment shows, the claim is marked *(inference)*. L4 connection tracking, DNS and geographic steering, and database replication protocols are out of scope.
+**How to read this post.** It's laid out as a reference: the options, then the hashing algorithms, then the trade-offs between them, then a decision table. Numbers about key movement and balance come from a deterministic experiment on 100,000 synthetic keys. The experiment sends no requests, so it measures where keys map, not latency or bytes copied. Its script and full output are in the [appendix](#appendix-reproduce-the-numbers). Claims about products cite their documentation. Where I reason beyond what a source or the experiment shows, the claim is marked *(inference)*. L4 connection tracking, DNS and geographic steering, and database replication protocols are out of scope.
 
 ---
 
