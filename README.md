@@ -101,7 +101,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). In short: copy `questions/_template.md` 
 
 ## Adding tutorial chapters
 
-The tutorial at `/tutorials/` is a short book built from `tutorials/<NN>-<id>.md`. `NN` is the chapter number and `<id>` the URL slug, so chapters can be reordered without breaking links. Each file has `title` and `summary` front matter and a Markdown body that starts at `##`; raw HTML is rejected. Numbers must run 1, 2, 3… without gaps. Fenced ` ```mermaid ` blocks render as diagrams in the page. Link within a chapter with `#anchor` and to other chapters with `tutorials/<id>/#anchor`. `npm test` validates the book: format, Mermaid syntax and internal links.
+The tutorial at `/tutorials/` is a short book built from `tutorials/<NN>-<id>.md`. `NN` is the chapter number and `<id>` the URL slug, so chapters can be reordered without breaking links. Each file has `title` and `summary` front matter and a Markdown body that starts at `##`; raw HTML is rejected. Numbers must run 1, 2, 3… without gaps. Fenced ` ```mermaid ` blocks render as diagrams in the page, and a paragraph that is only a YouTube link becomes an embedded video. Link within a chapter with `#anchor` and to other chapters with `tutorials/<id>/#anchor`. `npm test` validates the book: format, Mermaid syntax and internal links.
 
 ## Adding case studies
 
@@ -109,7 +109,7 @@ Each case study is one Markdown file in `case-studies/`. Copy `case-studies/_tem
 
 - **File name and URL come from the title.** The slug is the title in kebab-case (`Design a URL shortener` → `design-a-url-shortener`), the file must be `case-studies/<slug>.md`, and the page is `/case-study/<slug>/`. Changing a title therefore means renaming the file, and the page moves to a new URL.
 - **Front matter:** `title` (up to 100 chars), `summary` (up to 240; shown under the title, on the list and in search results) and `date` (`YYYY-MM-DD`; the list is newest first) are required. `tags` (up to 4, lowercase) and `author` are optional.
-- **Body:** Markdown that starts at `##`, with no raw HTML, like tutorial chapters. Fenced ` ```mermaid ` blocks render as diagrams. Link to other pages by their site path: `tutorials/<id>/#anchor`, `case-study/<slug>/`, `q/<id>/`.
+- **Body:** Markdown that starts at `##`, with no raw HTML, like tutorial chapters. Fenced ` ```mermaid ` blocks render as diagrams. A paragraph that is only a YouTube link, `[Talk title](https://www.youtube.com/watch?v=<id>)`, becomes an embedded player titled by the link text; a YouTube link inside a sentence stays a link. Link to other pages by their site path: `tutorials/<id>/#anchor`, `case-study/<slug>/`, `q/<id>/`.
 - Files starting with `_` are skipped, so a draft can live as `_<slug>.md` until it's ready.
 
 `npm test` validates every case study and the template: format, Mermaid syntax and links. `npm run dev` reloads on save and shows any problem in the browser.
@@ -125,7 +125,8 @@ plugins/tutorialBook.ts        Vite plugin: tutorials/*.md → `virtual:tutorial
 case-studies/*.md              Case studies, one file per case study, named after its title
 plugins/caseStudies.ts         Vite plugin: case-studies/*.md → `virtual:case-studies` (entries for the list) and
                                `virtual:case-study/<slug>` (one body each, loaded as its own chunk)
-plugins/renderArticle.ts       Markdown → HTML for chapters and case studies: heading ids, outline, in-page links
+plugins/renderArticle.ts       Markdown → HTML for chapters and case studies: heading ids, outline, in-page links,
+                               YouTube embeds
 plugins/contentFiles.ts        Reading a content folder; rebuild and reload when it changes
 plugins/seoPages.ts            Vite plugin: per-route pages with metadata, sitemap.xml, robots.txt, 404.html
 scripts/check-questions.ts     CLI validation for contributors and CI

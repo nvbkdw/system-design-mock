@@ -20,6 +20,10 @@
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
 }
 .prose .diagram svg { height: auto; max-width: 100%; }
+/* Embedded videos: the column's full width at 16:9, with a link to the video below. */
+.prose .video { margin: 0; display: grid; gap: 0.5rem; }
+.prose .video iframe { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; border: 0; border-radius: var(--radius); background: var(--surface); }
+.prose .video figcaption { font-size: var(--step--1); color: var(--muted); }
 .prose pre { margin: 0; padding: 0.85rem 1rem; overflow-x: auto; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; }
 .prose pre code { background: none; padding: 0; }
 /* A diagram that failed to render keeps its source, with the error below. */
