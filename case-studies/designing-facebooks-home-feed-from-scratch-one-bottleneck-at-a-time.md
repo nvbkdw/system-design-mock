@@ -62,7 +62,13 @@ So we flip the design. Each action is stored once, next to its author's other ac
 - **Tailer:** the pipeline that "directs user actions and feedback into a leaf storage layer in real time" (2015).
 - **Persistent storage:** "raw logs and snapshots for reloading a leaf from scratch" (2015).
 
-**Figure 1. A feed load touches one aggregator and every leaf in one replica. The whole replica sits in one rack because that traffic is heavy.**
+**The social graph underneath.** Multifeed indexes what people did. Who is connected to whom lives in the social graph, and every feed load depends on it. Juan's friends and the Pages he follows decide which leaves to ask. The comments, likes and privacy settings on Wei's photo decide what the story shows and whether Juan may see it at all. Facebook serves that graph from TAO, a store that models everything as objects (nodes) and associations (edges) between them (TAO, 2013). Facebook's post introducing TAO describes what one visit asks of it: "Every time any one of over a billion active users visits Facebook … they are presented with hundreds of pieces of information from the social graph." "Users see News Feed stories; comments, likes, and shares for those stories; photos and check-ins from their friends." The paper's abstract gives the scale: "TAO can process a billion reads and millions of writes each second."
+
+To see how TAO serves the graph at that scale, watch the paper's talk from USENIX ATC 2013:
+
+[USENIX ATC '13 - TAO: Facebook's Distributed Data Store for the Social Graph](https://www.youtube.com/watch?v=sNIvHttFjdI)
+
+**Figure 1. A feed load touches one aggregator and every leaf in one replica. The whole replica sits in one rack because that traffic is heavy. The dashed link to TAO is my reading: the sources don't say which component reads the graph.**
 
 ```mermaid
 flowchart LR
@@ -75,6 +81,7 @@ flowchart LR
   AG -->|friends on leaf 1| L1
   AG -->|friends on leaf 2| L2
   AG -->|friends on leaf 20| LN
+  AG -.->|friend list, privacy data| G[(TAO: social graph)]
   T[[Tailers: actions routed by author]] --> R1
   T --> R2[Replicas 2 to N: same index]
   S[(Raw logs and snapshots)] -.->|reload a leaf| R1
@@ -82,7 +89,7 @@ flowchart LR
 
 **The read path.** Juan's feed load, step by step:
 1. The frontend sends Juan's feed query to an aggregator. If that aggregator is unreachable, the frontend picks another: "If an aggregator is inaccessible, just pick another" (HPCA 2012).
-2. The aggregator gets Juan's friend list. The sources don't say from where. The graph cache, TAO, is the likely place *(inference)*.
+2. The aggregator gets Juan's friend list, which lives in the social graph. TAO is the likely source, but no source says whether the aggregator reads it from TAO directly *(inference)*.
 3. The index is "sharded by Writer" (HPCA 2012), so each friend's activity lives on exactly one leaf of a replica. The aggregator groups Juan's 500 friend IDs by leaf. If they spread evenly, that is about 25 friends per leaf. It sends each leaf the IDs it owns *(inference: the batching)*. The keynote states the consequence: "Every read (query) involves one aggregator and every leaf in the set." The QCon talk counts "~40 requests per feed query" and doesn't say why that is twice the number of leaves.
 4. Each leaf finds Wei, Saanvi and its other assigned friends, scans each one's recent activity newest first, and returns what it finds.
 5. The aggregator does the rest of the job as the QCon talk lists it: "Gather it in a central place; Group into stories; Rank stories by relevance; Serialize the results."
@@ -495,7 +502,7 @@ The public record leaves these questions open. If an interviewer asks about one,
 **Resolved by the sources:** how users map to leaves. The answer is "Index sharded by Writer" (HPCA 2012).
 
 **Still open:**
-- **Friend lists:** where the aggregator gets Juan's friend list. TAO is likely but not stated.
+- **Friend lists:** TAO serves the social graph, but no source says whether the aggregator reads Juan's friend list from TAO directly or from a copy.
 - **Request count:** why a feed query made ~40 leaf requests when a replica had ~20 leaves.
 - **Tailers:** which log they read, and how a leaf catches up after an outage.
 - **Retention:** how long a leaf keeps activity, and how Tauren protects quiet users from eviction.
@@ -511,7 +518,8 @@ The public record leaves these questions open. If an interviewer asks about one,
 - Serkan Piantino, "Facebook News Feed: Social data at scale," QCon New York, 2012-06-18 (slides). [PDF](https://qconnewyork.com/ny2016/ny2012/dl/qcon-newyork-2012/slides/facebook%20news-feed%20qcon%202012.pdf)
 - Sanjeev Kumar, "Social Networking at Scale," HPCA 2012 keynote (slides 40–49 cover News Feed). [PDF](https://www.ece.lsu.edu/hpca-18/files/HPCA2012_Facebook_Keynote.pdf)
 - Facebook, "News Feed FYI: A Window Into News Feed," August 2013. [Meta for Business copy](https://business.meta.com/news/News-Feed-FYI-A-Window-Into-News-Feed/). Date and the name "story bumping": [TechCrunch, 2013-08-06](https://techcrunch.com/2013/08/06/facebook-story-bumping/)
-- Nathan Bronson et al., "TAO: Facebook's Distributed Data Store for the Social Graph," USENIX ATC 2013. [Paper](https://www.usenix.org/conference/atc13/technical-sessions/presentation/bronson)
+- Nathan Bronson et al., "TAO: Facebook's Distributed Data Store for the Social Graph," USENIX ATC 2013. [Paper](https://www.usenix.org/conference/atc13/technical-sessions/presentation/bronson) · [Talk video](https://www.youtube.com/watch?v=sNIvHttFjdI)
+- Mark Marchukov, "TAO: The power of the graph," Engineering at Meta, 2013-06-25. [Post](https://engineering.fb.com/2013/06/25/core-infra/tao-the-power-of-the-graph/)
 - Michael Curtiss et al., "Unicorn: A System for Searching the Social Graph," VLDB 2013. [PDF](https://www.vldb.org/pvldb/vol6/p1150-curtiss.pdf)
 - Yufei Zhu, "Serving Facebook Multifeed: Efficiency, performance gains through redesign," Engineering at Meta, 2015-03-10. [Post](https://engineering.fb.com/2015/03/10/production-engineering/serving-facebook-multifeed-efficiency-performance-gains-through-redesign/)
 - Akos Lada, Meihong Wang, Tak Yan, "How machine learning powers Facebook's News Feed ranking algorithm," Engineering at Meta, 2021-01-26. [Post](https://engineering.fb.com/2021/01/26/ml-applications/news-feed-ranking/)

@@ -31,6 +31,8 @@ flowchart LR
   api --> db[(Link store)]
 ```
 
+A paragraph that is only a YouTube link, such as `[Talk title](https://www.youtube.com/watch?v=<id>)`, becomes an embedded video titled by the link text. Raw `<iframe>` tags are rejected.
+
 ## Trade-offs
 
 What the design chose, what it gave up and which alternatives it rejected.
