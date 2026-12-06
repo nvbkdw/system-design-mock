@@ -4,7 +4,7 @@
   position: sticky; top: 1.5rem; align-self: start; max-height: calc(100vh - 3rem); overflow-y: auto;
   display: grid; gap: 0.75rem; font-size: var(--step--1);
 }
-.reader-main { display: grid; gap: 3rem; max-width: 74ch; }
+.reader-main { display: grid; gap: 3rem; max-width: var(--measure); }
 
 /* ---- previous / next links under an article ---- */
 .pager { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; border-top: 1px solid var(--line); padding-top: 1.5rem; }

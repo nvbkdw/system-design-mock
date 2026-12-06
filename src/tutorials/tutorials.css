@@ -1,6 +1,6 @@
 /* ---- table of contents ---- */
 .book { padding-block: 3rem; display: grid; gap: 2rem; }
-.book > * { max-width: 820px; }
+.book > * { max-width: var(--content-width); }
 .book-head { display: grid; gap: 0.75rem; }
 .book-title { font-size: clamp(var(--step-3), 5vw, var(--step-4)); letter-spacing: -0.02em; }
 .book-lede { color: var(--muted); font-size: var(--step-1); max-width: 64ch; }

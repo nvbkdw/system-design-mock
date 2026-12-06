@@ -49,6 +49,11 @@
   --step-4: 2.5rem;
 
   --radius: 10px;
+
+  /* Layout widths: change these to make every page wider or narrower. */
+  --page-width: 1440px;     /* the site container (.wrap) and the practice page */
+  --content-width: 1120px;  /* single-column pages: lists, the home guide, one-column practice */
+  --measure: 96ch;          /* reading text: articles, statements, summaries (relative to its font) */
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -71,7 +76,7 @@ code, pre, kbd { font-family: var(--font-mono); font-size: 0.9em; }
 
 .wrap {
   width: 100%;
-  max-width: 1120px;
+  max-width: var(--page-width);
   margin-inline: auto;
   padding-left: max(16px, env(safe-area-inset-left, 0px));
   padding-right: max(16px, env(safe-area-inset-right, 0px));
@@ -87,7 +92,7 @@ code, pre, kbd { font-family: var(--font-mono); font-size: 0.9em; }
 .loading { padding-block: 3rem; color: var(--muted); }
 
 /* Static content in #root for crawlers; React replaces it once the app loads. */
-.prerender { display: grid; gap: 0.75rem; padding-block: 3rem; max-width: 760px; color: var(--muted); }
+.prerender { display: grid; gap: 0.75rem; padding-block: 3rem; max-width: var(--content-width); color: var(--muted); }
 .prerender h1 { color: var(--ink); font-size: var(--step-3); }
 .prerender h2 { color: var(--ink); font-size: var(--step-1); margin-top: 0.5rem; }
 .prerender ul, .prerender ol { margin: 0; padding-left: 1.25rem; display: grid; gap: 0.25rem; }
