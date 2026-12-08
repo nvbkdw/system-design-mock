@@ -65,6 +65,8 @@ Little's Law is the most underused formula in interviews. 10K requests/s × 50ms
 
 Say what the numbers mean: *"100M daily users × 20 writes is about 2K writes/s on average, 10K at peak, so one Postgres primary is enough and we don't need write sharding yet. Reads are 100× that, so caching is the real problem."*
 
+The numbers to memorize for these estimates (sizes, latencies, machine sizes, per-node capacity and availability) and the thresholds where they change the design are in [chapter 6](tutorials/common-number/).
+
 ### 3. API & data model
 
 - Write real signatures: `POST /v1/jobs {idempotency_key, payload} → 202 {job_id}`.
